@@ -3,7 +3,7 @@
 Defaults follow the vra reference:
   16 kHz PCM16, 20ms frames, -38 dBFS threshold
   adaptive threshold = max(config threshold, noise floor + 8 dB)
-  120ms attack, 500ms trailing silence, 500ms minimum speech, 8s maximum
+  120ms attack, 1500ms trailing silence, 500ms minimum speech, 8s maximum
   200ms pre-roll
 """
 

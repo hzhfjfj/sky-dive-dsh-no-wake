@@ -18,7 +18,7 @@ tools.
 ▶ **[Watch the 30-second demo with audio](docs/demo.mp4)** ·
 [what is real in the demo](docs/DEMO.md)
 
-> **`no-wake-word` branch: open-mic variant.** Speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first.
+> **`no-wake-word` branch: open-mic variant.** Speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This branch waits for 1.5 seconds of silence before ending a speech segment.
 
 ```text
 screen/window ── eyes (vision model) ─┐

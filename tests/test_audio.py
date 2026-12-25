@@ -47,14 +47,14 @@ def test_vad_reference_parameters():
     assert cfg.frame_ms == 20
     assert cfg.threshold_db == -38.0
     assert cfg.attack_ms == 120
-    assert cfg.silence_ms == 500
+    assert cfg.silence_ms == 1_500
     assert cfg.min_speech_ms == 500
     assert cfg.max_utter_ms == 8_000
     assert cfg.pre_roll_ms == 200
 
 
 def test_vad_emits_one_utterance_with_preroll():
-    pcm = make_pcm([(0.5, 0), (1.0, 1000), (0.8, 0)])
+    pcm = make_pcm([(0.5, 0), (1.0, 1000), (2.0, 0)])
     utterances, starts = collect_vad(pcm)
     assert len(utterances) == 1
     assert len(starts) == 1
@@ -65,7 +65,7 @@ def test_vad_emits_one_utterance_with_preroll():
 
 
 def test_vad_handles_arbitrary_feed_boundaries():
-    pcm = make_pcm([(0.4, 0), (0.8, 800), (0.7, 0)])
+    pcm = make_pcm([(0.4, 0), (0.8, 800), (1.7, 0)])
     whole, _ = collect_vad(pcm)
     pieces, _ = collect_vad(pcm, feed_size=333)
     assert len(whole) == 1
@@ -74,7 +74,7 @@ def test_vad_handles_arbitrary_feed_boundaries():
 
 
 def test_vad_rejects_too_short_speech():
-    pcm = make_pcm([(0.4, 0), (0.16, 1000), (0.8, 0)])
+    pcm = make_pcm([(0.4, 0), (0.16, 1000), (2.0, 0)])
     utterances, starts = collect_vad(pcm)
     # Attack fires, but the actual voiced duration (~160ms) is below the
     # 500ms minimum speech gate, so no utterance is emitted.
