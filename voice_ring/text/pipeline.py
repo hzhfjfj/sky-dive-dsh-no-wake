@@ -29,15 +29,21 @@ class ChatTextResult:
 
 
 class ChatTextPipeline:
-    def __init__(self, min_turn_chars: int = 2) -> None:
+    def __init__(self, min_turn_chars: int = 2, *, require_wake: bool = True) -> None:
         self.min_turn_chars = max(1, int(min_turn_chars))
+        self.require_wake = bool(require_wake)
 
     def evaluate(self, raw: str) -> ChatTextResult:
         raw = raw or ""
         garbage = post.is_garbage(raw)
         match: WakeMatch | None = find_wake(raw)
-        content = extract_content(raw, match) if match is not None else ""
-        complete = bool(match is not None and len(compact(content)) >= self.min_turn_chars)
+        if self.require_wake:
+            content = extract_content(raw, match) if match is not None else ""
+        elif match is not None:
+            content = extract_content(raw, match)
+        else:
+            content = raw.strip()
+        complete = len(compact(content)) >= self.min_turn_chars
         return ChatTextResult(
             raw=raw,
             content=content,

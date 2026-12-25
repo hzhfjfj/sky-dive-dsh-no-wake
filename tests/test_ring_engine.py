@@ -171,6 +171,36 @@ def test_long_command_spanning_more_than_three_seconds_is_valid(engine_factory):
     assert eng.delivered == ["帮我查天气"]
 
 
+def test_no_wake_mode_accepts_any_complete_utterance(engine_factory):
+    cfg = EngineConfig(wake_word_required=False)
+    eng = engine_factory({b"aa": "帮我看看屏幕"}, config=cfg)
+    eng.engine.on_chunk(b"aa", 0)
+    eng.scheduler.advance(1000)
+    assert eng.delivered == ["帮我看看屏幕"]
+    assert eng.engine.last_recognition is not None
+    assert eng.engine.last_recognition["wake"] is False
+
+
+def test_no_wake_mode_still_strips_an_optional_wake_word(engine_factory):
+    cfg = EngineConfig(wake_word_required=False)
+    eng = engine_factory({b"aa": "小D帮我看看屏幕"}, config=cfg)
+    eng.engine.on_chunk(b"aa", 0)
+    eng.scheduler.advance(1000)
+    assert eng.delivered == ["帮我看看屏幕"]
+
+
+def test_wake_mode_does_not_accept_an_utterance_without_wake(engine_factory):
+    cfg = EngineConfig(wake_word_required=True)
+    eng = engine_factory({b"aa": "帮我看看屏幕"}, config=cfg)
+    eng.engine.on_chunk(b"aa", 0)
+    eng.scheduler.advance(1000)
+    assert eng.delivered == []
+    assert any(
+        e.kind == "recognition" and e.data["stage"] == "no_wake"
+        for e in eng.events.events
+    )
+
+
 def test_invalid_does_not_replace_pending_and_pending_still_submits(engine_factory):
     eng = engine_factory(
         {b"aa": "小D", b"aabb": "小D帮我", b"cc": "小D好"}

@@ -116,7 +116,9 @@ def make_engine(
         scheduler,
         clock=clock,
         events=events,
-        config=config,
+        # Existing engine tests exercise the wake-word path. No-wake tests pass
+        # an explicit config; production on this branch defaults to no-wake.
+        config=config or EngineConfig(wake_word_required=True),
         on_user_text=delivered.append,
     )
     return SimpleNamespace(

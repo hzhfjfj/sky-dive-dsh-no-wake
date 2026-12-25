@@ -86,6 +86,22 @@ def test_no_wake_and_garbage_cases():
     assert pipeline.has_wake_preprocessed("没有唤醒") is False
 
 
+def test_chat_pipeline_open_mic_without_wake():
+    pipeline = ChatTextPipeline(min_turn_chars=2, require_wake=False)
+    result = pipeline.evaluate("今天天气怎么样")
+    assert result.wake_found is False
+    assert result.complete is True
+    assert result.content == "今天天气怎么样"
+
+    result = pipeline.evaluate("小D今天天气怎么样")
+    assert result.wake_found is True
+    assert result.complete is True
+    assert result.content == "今天天气怎么样"
+
+    result = pipeline.evaluate("")
+    assert result.complete is False
+
+
 def test_natural_language_not_rewritten_by_command_rules():
     pipeline = ChatTextPipeline(min_turn_chars=2)
     result = pipeline.evaluate("小D我想去上海看看")

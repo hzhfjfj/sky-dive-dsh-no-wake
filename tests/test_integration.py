@@ -38,7 +38,7 @@ def test_asr_to_model_to_context_to_tts_end_to_end():
         clock=clock,
         events=events,
         dispatch=lambda fn: fn(),
-        config=EngineConfig(),
+        config=EngineConfig(wake_word_required=True),
         on_user_text=manager.submit_user,
     )
     try:

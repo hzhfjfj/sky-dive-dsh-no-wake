@@ -22,6 +22,18 @@ RING_MAX_AUDIO_MS = 512_000
 DEDUPE_MS = 300
 VALIDITY_MS = 12_000
 
+
+def _env_flag(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+# This no-wake-word development branch defaults to open-mic recognition.
+# Set VOICE_RING_WAKE_WORD_REQUIRED=1 to restore the wake-word gate.
+WAKE_WORD_REQUIRED = _env_flag("VOICE_RING_WAKE_WORD_REQUIRED", False)
+
 # VAD / pre-ASR gate (values from vra references)
 VAD_THRESHOLD_DBFS = -38.0
 VAD_FRAME_MS = 20
@@ -88,6 +100,7 @@ def default_models_dir() -> Path:
 @dataclass(frozen=True)
 class EngineConfig:
     wake_word: str = WAKE_WORD
+    wake_word_required: bool = WAKE_WORD_REQUIRED
     dedupe_ms: int = DEDUPE_MS
     validity_ms: int = VALIDITY_MS
     ring_max_chunks: int = RING_MAX_CHUNKS

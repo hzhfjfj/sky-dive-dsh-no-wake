@@ -1,3 +1,3 @@
-"""Voice Ring Python: wake-word anchored local ASR for Windows."""
+"""Voice Ring Python: local ASR for Windows (wake word optional)."""
 
 __version__ = "1.2.0"

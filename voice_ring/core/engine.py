@@ -1,9 +1,10 @@
-"""Wake-anchored ring recognition for conversational turns.
+"""Ring recognition for conversational turns.
 
 Pipeline in this file:
-  ring chunks -> newest-to-oldest suffix scan (wake anchoring)
-  -> accumulated ASR -> wake removal + completeness + garbage check
-  -> 3s semantic-segment time validity -> 300ms valid-result dedupe
+  ring chunks -> newest-to-oldest suffix scan (wake anchoring by default;
+  open-mic mode starts at the current speech segment)
+  -> accumulated ASR -> optional wake removal + completeness + garbage check
+  -> 12s semantic-segment time validity -> 300ms valid-result dedupe
   -> hand the user's text to the asynchronous conversation manager
 
 There is no command whitelist, direction/distance conversion or device-frame
@@ -50,7 +51,10 @@ class VoiceEngine:
         self.events = events
         self.dispatch = dispatch or (lambda fn: fn())
         self.config = config or EngineConfig()
-        self.pipeline = pipeline or ChatTextPipeline(self.config.min_turn_chars)
+        self.pipeline = pipeline or ChatTextPipeline(
+            self.config.min_turn_chars,
+            require_wake=self.config.wake_word_required,
+        )
         self.on_user_text = on_user_text
         self.on_wake = on_wake
         # Runtime lifecycle gate: when False (stopped), nothing is submitted.
@@ -180,6 +184,23 @@ class VoiceEngine:
                     # The wake chunk itself was overwritten: unlock naturally.
                     self.active_start_seq = -1
 
+        if not self.config.wake_word_required:
+            # No-wake mode: start a segment at the first speech chunk and let
+            # the pipeline treat any sufficiently long text as a command. If
+            # the segment is incomplete, later utterances accumulate on the
+            # same active start.
+            if self.active_start_seq < 0:
+                self.active_start_seq = chunk.seq
+                self.read_seq = chunk.seq
+                self._note_wake()
+                self._emit(
+                    "log",
+                    f"无唤醒模式：从 seq={chunk.seq} 开始识别当前语音段",
+                )
+            raw = self._recognize_from(self.active_start_seq)
+            self._evaluate(raw)
+            return
+
         if self.active_start_seq >= 0:
             raw = self._recognize_from(self.active_start_seq)
             self._evaluate(raw)
@@ -253,7 +274,7 @@ class VoiceEngine:
             self._consume_current()
             return
 
-        if not result.wake_found:
+        if self.config.wake_word_required and not result.wake_found:
             self._emit_recognition(
                 result,
                 valid=False,

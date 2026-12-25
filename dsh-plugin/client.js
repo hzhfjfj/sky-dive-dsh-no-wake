@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
       lastRecognition: null,
       lastRecognitionAt: 0,
       lastRecognitionKey: '',
+      wakeWordRequired: true,
       inputDevice: '',
       inputBlocks: 0,
       inputBlockMs: null,
@@ -315,6 +316,7 @@ window.__ModuleLoader__.load({
             recognitionKey !== bridgeStatus.lastRecognitionKey
               ? Date.now()
               : bridgeStatus.lastRecognitionAt,
+          wakeWordRequired: data.wake_word_required !== false,
           inputDevice: String(data.input_device || ''),
           inputBlocks: Number(data.input_blocks || 0),
           inputBlockMs:
@@ -903,7 +905,8 @@ window.__ModuleLoader__.load({
           ? recognitionText
           : s.lastVoice
             ? `最近语音：${shortText(s.lastVoice, 34)}`
-            : recognitionText || '等待“小D + 指令”'
+            : recognitionText ||
+              (s.wakeWordRequired ? '等待“小D + 指令”' : '等待你直接说话')
       const bridgeDetail = !s.statusChecked
         ? '检查中'
         : s.bridgeOnline
@@ -1059,7 +1062,9 @@ window.__ModuleLoader__.load({
             'span',
             {
               style: STATUS_STYLES.voice,
-              title: s.lastVoice || '等待说“小D + 指令”',
+              title:
+            s.lastVoice ||
+            (s.wakeWordRequired ? '等待说“小D + 指令”' : '等待你直接说话'),
             },
             lastVoiceText,
           ),

@@ -302,7 +302,12 @@ class AudioRuntime:
         self.running = True
         self._last_input_at = time.monotonic()
         self._ensure_audio_watchdog()
-        self.events.emit("state", "监听中：请说“小D + 你想说的话”", state="listening")
+        listening_prompt = (
+            "监听中：请说“小D + 你想说的话”"
+            if self.engine.config.wake_word_required
+            else "监听中：直接说话，无需唤醒词"
+        )
+        self.events.emit("state", listening_prompt, state="listening")
         return True, message
 
     def stop(self) -> None:
@@ -939,6 +944,9 @@ class AudioRuntime:
             "last_dsh_ack": self._last_dsh_ack,
             "last_recognition": getattr(self.engine, "last_recognition", None),
             "input_device": getattr(self.source, "device_label", ""),
+            "wake_word_required": bool(
+                getattr(getattr(self.engine, "config", None), "wake_word_required", True)
+            ),
             "input_blocks": self._input_blocks,
             "input_block_ms": getattr(self.source, "block_ms", None),
             "input_restarts": self._input_restarts,

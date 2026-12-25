@@ -18,6 +18,8 @@ tools.
 ▶ **[Watch the 30-second demo with audio](docs/demo.mp4)** ·
 [what is real in the demo](docs/DEMO.md)
 
+> **`no-wake-word` branch: open-mic variant.** Speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first.
+
 ```text
 screen/window ── eyes (vision model) ─┐
 microphone    ── ears (ASR/VAD)       ─┼→ local cerebellum (Ollama) → DSH (main brain/tools)
@@ -29,7 +31,7 @@ DSH final reply ─────────────────────�
 | Part | Job | Default model / engine | Notes |
 |---|---|---|---|
 | **Eyes** | Screen/window capture, image understanding, visual Q&A | Ollama `qwen3.5:4b` vision-language model | OpenAI-compatible vision models supported; images go only to the configured vision service |
-| **Ears** | Microphone capture, VAD, wake word, offline ASR | sherpa-onnx Paraformer-small; Silero VAD; Bloom background filter | Only content after the wake word goes to DSH; ASR runs locally |
+| **Ears** | Microphone capture, VAD, offline ASR | sherpa-onnx Paraformer-small; Silero VAD; Bloom background filter | This branch sends complete speech segments by default; optional “小D” wake word; ASR runs locally |
 | **Mouth** | DSH replies to speech, long-text segmentation, interruptible playback | Edge TTS `zh-CN-XiaoxiaoNeural` (online default) | Windows SAPI offline fallback and optional local VITS; Markdown is cleaned |
 | **Local cerebellum** | Fast pre-ack, intent routing, semantic duplicate checks | Ollama `qwen3.5:4b` text model | Falls back to the Voice Ring model config when unavailable |
 | **Main brain** | Conversation, tasks, tool calls | The model you configure in DSH | sky-dive-dsh does not replace the main brain |
@@ -49,13 +51,13 @@ the eyes send images; the cerebellum handles text.
 
 ### Ears
 
-- Default wake word is "小D", with near-homophone tolerance and common ASR
-  confusion handling.
+- This branch is open-mic by default: complete speech segments go to DSH
+  without a wake word. If you say “小D”, it is still stripped automatically.
+- Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate.
 - 16 kHz PCM, VAD, a 64-chunk ring buffer, and Bloom background-noise filtering.
 - 12-second validity window and 300 ms deduplication: long natural-language
-  commands are kept while machine noise and old wake-word repeats are still
-  filtered.
-- Only the content after the wake word is forwarded to DSH.
+  commands are kept while machine noise and old speech segments are filtered.
+- Open-mic mode increases false-trigger and TTS self-hearing risk.
 
 ### Mouth
 
@@ -228,8 +230,8 @@ install` or frontend build. Save config and restart the plugin or backend.
 - Open `http://127.0.0.1:8765/status`; the JSON should contain
   `"listening": true`.
 - The DSH plugin overlay/sidebar should appear.
-- Say "小D + your request"; you should get a pre-ack, then the DSH final reply
-  through the mouth.
+- Speak directly (no “小D” needed in this branch); you should get a pre-ack,
+  then the DSH final reply through the mouth.
 - If the backend does not start, check `projectDir`, `pythonExe`, dependencies,
   and models. Disable the plugin and run
   `.\.venv\Scripts\python.exe -m voice_ring --dsh-mode --watch-stdin --dsh-port 8765`
@@ -373,8 +375,10 @@ vision service; Windows OCR is a fallback for text-panel reads.
 
 The ear models are the files in `models/asr` and `models/vad`. They are
 selected by `models/` in the project, `--models-dir`, or `VOICE_RING_MODELS`.
-ASR uses sherpa-onnx Paraformer-small (Chinese, CPU); VAD uses Silero. Wake-word
-matching is based on ASR text and pinyin rules.
+ASR uses sherpa-onnx Paraformer-small (Chinese, CPU); VAD uses Silero. This
+branch does not require a wake word by default; if “小D” or a near-homophone is
+present, ASR text and pinyin rules still find and strip it. Set
+`VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate.
 
 ### Mouth: TTS engines and models
 
@@ -410,7 +414,7 @@ back to SAPI. Restart the plugin/backend after changing TTS settings.
 With the DSH plugin enabled, the backend starts automatically. Then say:
 
 ```text
-小D + the task you want to give DSH
+the task you want to give DSH (no wake word in this branch)
 ```
 
 After recognition, the local cerebellum makes a fast judgment, DSH executes the
