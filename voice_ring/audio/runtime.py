@@ -240,6 +240,13 @@ class AudioRuntime:
             self._process_audio,
             self._worker_error,
         )
+        # Sending a command to DSH (including generating/waiting for the
+        # pre-action acknowledgement) must not occupy the recognition worker;
+        # otherwise new speech is queued and the microphone appears stopped
+        # while the current command is being handed to the main brain.
+        self._dsh_send_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="voice-ring-dsh-send"
+        )
         self._noise_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="voice-ring-noise"
         )
@@ -385,6 +392,10 @@ class AudioRuntime:
         self._stop_audio_watchdog()
         try:
             self._noise_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._dsh_send_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
         self._worker.close()
@@ -1121,7 +1132,31 @@ class AudioRuntime:
             # longer wait for its whole playback, so latency stays low while
             # the user still hears the pre-action confirmation first.
             self._note_dsh_request()
+            try:
+                self._dsh_send_executor.submit(
+                    self._dispatch_dsh_text, content, bridge
+                )
+            except RuntimeError as exc:
+                self.events.emit("log", f"发送 DSH 调度失败：{exc}")
+                self._speak_dsh_ack(content)
+                index = bridge.publish(content)
+                self.events.emit(
+                    "dsh_forward",
+                    f"DSH 语音指令 #{index}：{content}",
+                    content=content,
+                    index=index,
+                )
+            return
+        self.conversation.submit_user(content)
+
+    def _dispatch_dsh_text(self, content: str, bridge: DshBridge) -> None:
+        """Hand one command to DSH off the audio-recognition worker."""
+        try:
+            if not bridge.active:
+                return
             self._speak_dsh_ack(content)
+            if not bridge.active:
+                return
             index = bridge.publish(content)
             self.events.emit(
                 "dsh_forward",
@@ -1129,8 +1164,8 @@ class AudioRuntime:
                 content=content,
                 index=index,
             )
-            return
-        self.conversation.submit_user(content)
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"发送 DSH 指令失败：{exc}")
 
     def speak_welcome(self, text: str) -> bool:
         """Highest-priority soft-interrupt welcome queued by the live monitor."""

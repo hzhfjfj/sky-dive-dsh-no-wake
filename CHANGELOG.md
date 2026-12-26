@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.11] - 2026-12-26
+
+### Fixed
+
+- Sending a command to DSH, including generating and waiting for the
+  pre-action acknowledgement, no longer runs on the audio-recognition worker.
+  A dedicated FIFO send worker handles acknowledgement plus bridge publish,
+  so new speech is not held behind the hand-off to the main brain.
+
 ## [1.3.10] - 2026-12-26
 
 ### Removed
@@ -248,6 +257,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.11]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.11
 [1.3.10]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.10
 [1.3.9]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.9
 [1.3.8]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.8
