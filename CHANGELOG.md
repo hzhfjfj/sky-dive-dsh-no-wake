@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.4] - 2026-12-26
+
+### Added
+
+- Local-cerebellum takeover: when the host says “我要离开了，小脑接管” (or
+  “我离开一下，小脑接管”), the small local model invents a topic, speaks it,
+  sends it to the DSH main brain for an answer, then invents the next topic
+  after the answer finishes. Saying “我回来了” or “小脑退出” ends takeover.
+- During takeover the automatic eye-progress and ordinary warm-up loops stay
+  quiet so they do not compete with the small-brain/main-brain conversation.
+
 ## [1.3.3] - 2026-12-26
 
 ### Fixed
@@ -172,6 +183,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.4]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.4
 [1.3.3]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.3
 [1.3.2]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.2
 [1.3.1]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.1

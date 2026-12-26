@@ -311,6 +311,11 @@ class WarmupService:
         tts = self._tts()
         if tts is None:
             return
+        takeover = getattr(self.runtime, "takeover_active", None)
+        if callable(takeover) and takeover():
+            if hasattr(tts, "warmup_busy") and tts.warmup_busy():
+                tts.stop_warmup()
+            return
         if getattr(tts, "active_provider", "") == "sapi":
             return
         if self._user_command_recent():

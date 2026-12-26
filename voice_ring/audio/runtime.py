@@ -24,6 +24,11 @@ from ..asr.base import recognize_pcm
 from ..config import EngineConfig
 from ..core.engine import VoiceEngine
 from ..dsh_bridge import DshBridge
+from ..cerebellum_takeover import (
+    CerebellumTakeover,
+    is_takeover_exit,
+    is_takeover_trigger,
+)
 from ..progress_eye import EyeProgressMonitor, eye_progress_enabled
 from ..core.scheduler import Clock, MonotonicClock, TimerScheduler
 from ..events import EventBus
@@ -191,6 +196,7 @@ class AudioRuntime:
         self._local_cerebellum = local_cerebellum_from_env()
         self._last_live_welcome = ""
         self._last_live_welcome_at = 0.0
+        self._takeover: CerebellumTakeover | None = None
         self.live_welcome = None
         self.warmup_service = None
         self.warmup_flag_path: Path | None = None
@@ -327,6 +333,7 @@ class AudioRuntime:
     def stop(self) -> None:
         if self._closed:
             return
+        self._stop_takeover(announce=False)
         with self._state_lock:
             self._listening = False
             self._epoch += 1
@@ -381,6 +388,12 @@ class AudioRuntime:
         except Exception:  # noqa: BLE001
             pass
         self._worker.close()
+        if self._takeover is not None:
+            try:
+                self._takeover.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._takeover = None
         if self._eye_monitor is not None:
             try:
                 self._eye_monitor.stop()
@@ -778,7 +791,7 @@ class AudioRuntime:
             return True
 
     def _on_eye_progress(self, text: str) -> None:
-        if self.awaiting_dsh_reply():
+        if self.awaiting_dsh_reply() and not self.takeover_active():
             self._on_dsh_progress(text)
 
     def _ensure_eye_monitor(self) -> None:
@@ -787,7 +800,8 @@ class AudioRuntime:
         if self._eye_monitor is None:
             self._eye_monitor = EyeProgressMonitor(
                 self._on_eye_progress,
-                should_run=self.awaiting_dsh_reply,
+                should_run=lambda: self.awaiting_dsh_reply()
+                and not self.takeover_active(),
                 get_task=lambda: self._last_voice_command,
                 on_error=lambda message: self.events.emit("log", message),
             )
@@ -943,7 +957,127 @@ class AudioRuntime:
         except Exception as exc:  # noqa: BLE001 - never block the voice path
             self.events.emit("log", f"DSH 语音预播报失败（继续发送）：{exc}")
 
+    def takeover_active(self) -> bool:
+        service = getattr(self, "_takeover", None)
+        return bool(service is not None and service.active)
+
+    def _speak_takeover_ack(self, text: str, *, stop_first: bool = False) -> bool:
+        announcer = getattr(self.conversation, "announcer", None)
+        if announcer is None or getattr(announcer, "enabled", True) is False:
+            return False
+        tts = getattr(announcer, "tts", None)
+        if tts is None:
+            return False
+        if stop_first:
+            stopper = getattr(tts, "stop_all", None)
+            if callable(stopper):
+                try:
+                    stopper()
+                except Exception:  # noqa: BLE001
+                    pass
+        speaker = getattr(tts, "speak", None) or getattr(
+            tts, "speak_after_current", None
+        )
+        if not callable(speaker):
+            return False
+        try:
+            speaker(text)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"小脑接管播报失败：{exc}")
+            return False
+
+    def _start_takeover(self) -> None:
+        if self.takeover_active():
+            self._speak_takeover_ack("小脑已经在接管了。")
+            return
+        bridge = self._dsh_bridge
+        if bridge is None or not bridge.active:
+            self._speak_takeover_ack("主脑还没接上，暂时不能接管。")
+            return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None or not local_cerebellum_ready():
+            self._speak_takeover_ack("小脑还没准备好，暂时不能接管。")
+            return
+        self._clear_warmup_qa()
+        if self._takeover is None:
+            self._takeover = CerebellumTakeover(self, local)
+        self._speak_takeover_ack(
+            "好的，小脑接管，我会自己找话题和主脑聊。"
+        )
+        self._takeover.start()
+
+    def _stop_takeover(self, *, announce: bool = False) -> None:
+        service = getattr(self, "_takeover", None)
+        if service is not None:
+            try:
+                service.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        if announce:
+            self._clear_warmup_qa()
+            self._speak_takeover_ack(
+                "好的，我回来了，小脑退下。",
+                stop_first=True,
+            )
+
+    def speak_takeover_question(self, text: str) -> bool:
+        announcer = getattr(self.conversation, "announcer", None)
+        if announcer is None or getattr(announcer, "enabled", True) is False:
+            return False
+        tts = getattr(announcer, "tts", None)
+        if tts is None:
+            return False
+        starter = getattr(tts, "speak_and_wait_started", None)
+        if callable(starter):
+            try:
+                return bool(
+                    starter(
+                        text,
+                        timeout_s=max(6.0, min(15.0, len(text) * 0.35 + 3.0)),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.events.emit("log", f"小脑话题播报失败：{exc}")
+                return False
+        speaker = getattr(tts, "speak", None)
+        if not callable(speaker):
+            return False
+        try:
+            speaker(text)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"小脑话题播报失败：{exc}")
+            return False
+
+    def publish_takeover_topic(self, topic: str) -> int | None:
+        bridge = self._dsh_bridge
+        if bridge is None or not bridge.active:
+            return None
+        text = (topic or "").strip()
+        if not text or self.awaiting_dsh_reply():
+            return None
+        self._record_dialogue("user", text)
+        # The small brain's question is the main brain's input; do not suppress
+        # the answer as a repeated acknowledgement.
+        self._last_dsh_ack = ""
+        self._note_dsh_request()
+        index = bridge.publish(text)
+        self.events.emit(
+            "dsh_forward",
+            f"小脑话题 #{index}：{text}",
+            content=text,
+            index=index,
+        )
+        return index
+
     def _route_user_text(self, content: str) -> None:
+        if self.takeover_active() and is_takeover_exit(content):
+            self._stop_takeover(announce=True)
+            return
+        if is_takeover_trigger(content):
+            self._start_takeover()
+            return
         self._clear_warmup_qa()
         with self._state_lock:
             self._last_user_command_at = time.monotonic()
@@ -1070,6 +1204,7 @@ class AudioRuntime:
             "progress_pending": self._progress_pending,
             "last_progress_spoken": self._progress_last_text,
             "eye_progress_enabled": eye_progress_enabled(),
+            "takeover_active": self.takeover_active(),
             "last_recognition": getattr(self.engine, "last_recognition", None),
             "input_device": getattr(self.source, "device_label", ""),
             "wake_word_required": bool(
@@ -1126,6 +1261,7 @@ class AudioRuntime:
         return True, message
 
     def stop_dsh_bridge(self) -> None:
+        self._stop_takeover(announce=False)
         self._stop_progress_thread()
         bridge, self._dsh_bridge = self._dsh_bridge, None
         if bridge is None:
