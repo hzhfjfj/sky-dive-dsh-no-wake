@@ -185,20 +185,21 @@ class VoiceEngine:
                     self.active_start_seq = -1
 
         if not self.config.wake_word_required:
-            # No-wake mode: start a segment at the first speech chunk and let
-            # the pipeline treat any sufficiently long text as a command. If
-            # the segment is incomplete, later utterances accumulate on the
-            # same active start.
-            if self.active_start_seq < 0:
-                self.active_start_seq = chunk.seq
-                self.read_seq = chunk.seq
-                self._note_wake()
-                self._emit(
-                    "log",
-                    f"无唤醒模式：从 seq={chunk.seq} 开始识别当前语音段",
-                )
+            # No-wake mode: every VAD segment is a complete independent
+            # command candidate. Never carry an old empty/incomplete ASR
+            # fragment into a later utterance; otherwise a stale span can trip
+            # the 12-second validity filter on a perfectly valid new command.
+            self.active_start_seq = chunk.seq
+            self.read_seq = chunk.seq
+            self._note_wake()
+            self._emit(
+                "log",
+                f"无唤醒模式：识别当前语音段 seq={chunk.seq}",
+            )
             raw = self._recognize_from(self.active_start_seq)
             self._evaluate(raw)
+            if self.active_start_seq >= 0:
+                self._consume_current()
             return
 
         if self.active_start_seq >= 0:

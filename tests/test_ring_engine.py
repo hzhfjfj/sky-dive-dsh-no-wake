@@ -189,6 +189,23 @@ def test_no_wake_mode_still_strips_an_optional_wake_word(engine_factory):
     assert eng.delivered == ["帮我看看屏幕"]
 
 
+def test_no_wake_mode_does_not_combine_stale_utterances(engine_factory):
+    cfg = EngineConfig(wake_word_required=False)
+    eng = engine_factory(
+        {b"aa": "嗯", b"aabb": "帮我查天气", b"bb": "帮我查天气"},
+        config=cfg,
+    )
+    eng.engine.on_chunk(b"aa", 0)
+    assert eng.delivered == []
+    eng.engine.on_chunk(b"bb", 13000)
+    eng.scheduler.advance(1000)
+    assert eng.delivered == ["帮我查天气"]
+    assert not any(
+        e.kind == "recognition" and e.data["stage"] == "time"
+        for e in eng.events.events
+    )
+
+
 def test_wake_mode_does_not_accept_an_utterance_without_wake(engine_factory):
     cfg = EngineConfig(wake_word_required=True)
     eng = engine_factory({b"aa": "帮我看看屏幕"}, config=cfg)
