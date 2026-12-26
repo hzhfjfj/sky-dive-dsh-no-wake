@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.5] - 2026-12-26
+
+### Fixed
+
+- The plugin health monitor no longer restarts the entire backend when the
+  microphone stops delivering audio. The HTTP bridge and DSH connection stay
+  online; the backend input watchdog keeps retrying the microphone, and the
+  UI can show “麦克风无数据” instead of cycling through “后台未连接”.
+
 ## [1.3.4] - 2026-12-26
 
 ### Added
@@ -183,6 +192,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.5]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.5
 [1.3.4]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.4
 [1.3.3]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.3
 [1.3.2]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.2

@@ -278,8 +278,13 @@ export function apply(ctx, config = {}) {
       healthLastBlocks = blocks
       healthLastRestarts = restarts
       if (healthStallTicks >= 3) {
+        // Keep the HTTP bridge and DSH connection alive while the microphone
+        // is disconnected or held elsewhere. The backend's input watchdog
+        // continues to reopen the input stream, so voice returns when the
+        // microphone does. Restarting the whole backend here made the plugin
+        // appear permanently "not connected".
         healthStallTicks = 0
-        await recoverBackend('microphone input did not recover')
+        log('health: microphone input still unavailable; keeping bridge online')
       }
     } catch (error) {
       log(`health check error: ${error?.message || error}`)

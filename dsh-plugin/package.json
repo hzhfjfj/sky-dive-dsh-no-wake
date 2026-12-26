@@ -1,6 +1,6 @@
 {
   "name": "sky-dive-dsh",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "description": "sky-dive-dsh no-wake edition: Sky Dive's DSH sensory layer - open-mic ears, eyes, mouth and local cerebellum. This DSH plugin owns the Voice Ring backend.",
   "type": "module",
