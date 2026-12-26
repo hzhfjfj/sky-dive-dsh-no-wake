@@ -58,10 +58,10 @@ class FakeConversation:
         self.closed = True
 
 
-def make_pcm() -> bytes:
+def make_pcm(speech_s: float = 1.2) -> bytes:
     sr = 16_000
     silence1 = np.zeros(int(0.3 * sr))
-    t = np.arange(int(1.2 * sr)) / sr
+    t = np.arange(int(speech_s * sr)) / sr
     tone = np.sin(2 * np.pi * 1000 * t) * 7000
     silence2 = np.zeros(int(3.0 * sr))
     return np.concatenate([silence1, tone, silence2]).astype("<i2").tobytes()
@@ -248,3 +248,28 @@ def test_runtime_audio_path_submits_complete_turn_without_microphone():
     finally:
         runtime.close()
     assert conversation.closed is True
+
+
+def test_runtime_streaming_asr_recognizes_while_speech_is_active():
+    events = ListEventSink()
+    asr = FakeAsr()
+    runtime = AudioRuntime(
+        asr=asr,
+        scheduler=ThreadTimerScheduler(),
+        events=events,
+        conversation=FakeConversation(),
+        library=None,
+        speech_detector=FakeSpeechDetector(),
+        source=FakeSource(make_pcm(4.0)),
+        clock=MonotonicClock(),
+    )
+    runtime.source.on_block = runtime._on_block
+    try:
+        ok, _ = runtime.start()
+        assert ok
+        assert wait_until(lambda: asr.calls >= 2, timeout=6.0)
+        assert wait_until(
+            lambda: bool(events.of_kind("stream_final")), timeout=6.0
+        )
+    finally:
+        runtime.close()

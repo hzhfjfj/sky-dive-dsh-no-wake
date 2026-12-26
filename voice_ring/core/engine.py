@@ -260,7 +260,28 @@ class VoiceEngine:
         self.read_seq = max(self.read_seq, self.next_seq)
         self.active_start_seq = -1
 
-    def _evaluate(self, raw: str) -> None:
+    def submit_text(self, raw: str) -> None:
+        """Evaluate a complete transcript produced by streaming ASR.
+
+        Streaming no-wake recognition has already assembled the text; it must
+        not be sent back through the ring/ASR path. This path therefore skips
+        the ring validity window but keeps the same garbage/completeness check
+        and the normal dispatch path, with no extra dedupe delay because the
+        complete utterance is only submitted once.
+        """
+        text = (raw or "").strip()
+        if not text or not self.enabled:
+            return
+        if self.config.wake_word_required:
+            self._emit(
+                "log",
+                "流式文本来自无唤醒模式，但当前要求唤醒词；已忽略",
+            )
+            return
+        self.active_start_seq = -1
+        self._evaluate(text, delay_ms=0)
+
+    def _evaluate(self, raw: str, *, delay_ms: int | None = None) -> None:
         if not raw or not raw.strip():
             return
         result = self.pipeline.evaluate(raw)
@@ -319,15 +340,18 @@ class VoiceEngine:
             reason=f"有效语音，进入 {self.config.dedupe_ms}ms 去重窗口",
         )
         end_seq = self.next_seq
-        self._schedule_valid(result.raw, result.content, end_seq)
+        self._schedule_valid(result.raw, result.content, end_seq, delay_ms=delay_ms)
         # Consume the complete "小D+content" audio immediately. The dedupe
         # window delays only the text; it must never keep the old wake anchor
         # available to the following utterance. A new command needs a new 小D.
         self._consume_current()
 
     # ---------------------------------------------------------------- dedupe
-    def _schedule_valid(self, raw: str, content: str, end_seq: int) -> None:
+    def _schedule_valid(
+        self, raw: str, content: str, end_seq: int, *, delay_ms: int | None = None
+    ) -> None:
         now = self.clock.now_ms()
+        wait_ms = self.config.dedupe_ms if delay_ms is None else max(0, int(delay_ms))
         if self._pending is not None:
             elapsed = now - self._pending.at_ms
             if elapsed < self.config.dedupe_ms:
@@ -345,17 +369,20 @@ class VoiceEngine:
         self._pending = Pending(
             raw=raw, content=content, end_seq=end_seq, at_ms=now, generation=gen
         )
+        if wait_ms <= 0:
+            self._execute_pending(gen)
+            return
         self._emit(
             "pending",
-            f"去重窗口：有效内容等待{self.config.dedupe_ms}ms，待发送：{content}",
+            f"去重窗口：有效内容等待{wait_ms}ms，待发送：{content}",
             content=content,
             end_seq=end_seq,
             at_ms=now,
             generation=gen,
-            delay_ms=self.config.dedupe_ms,
+            delay_ms=wait_ms,
         )
         self.scheduler.schedule(
-            self.config.dedupe_ms,
+            wait_ms,
             lambda g=gen: self.dispatch(lambda: self._execute_pending(g)),
         )
 

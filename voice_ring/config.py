@@ -57,6 +57,13 @@ MAX_ASR_CHUNK_MS = 8_000
 SPLIT_FRAME_MS = 30
 SPLIT_WINDOW_START = 0.60
 
+# Streaming incremental recognition (no-wake mode): recognize overlapping
+# slices while speech is still active, then submit the assembled text when
+# the 2.5s silence rule ends the utterance.
+STREAMING_ASR = _env_flag("VOICE_RING_STREAMING_ASR", True)
+STREAM_PARTIAL_MS = 2_000
+STREAM_OVERLAP_MS = 400
+
 # Background noise model
 NOISE_WINDOW_MS = 3_000
 NOISE_COOLDOWN_MS = 5_000

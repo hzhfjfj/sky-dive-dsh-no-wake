@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.13] - 2026-12-26
+
+### Added
+
+- Streaming incremental ASR for no-wake mode. While speech is still active,
+  overlapping PCM slices are recognized on a dedicated stream-ASR worker.
+  A separate brain-side assembly worker stitches the partial transcripts.
+  When the 2.5-second silence rule ends the utterance, the final tail is
+  recognized, merged, and submitted immediately without re-recognizing the
+  whole utterance.
+
+### Changed
+
+- Streaming final submission bypasses the extra 300ms dedupe delay while
+  keeping the garbage/completeness checks. Audio capture, streaming ASR,
+  brain-side assembly, DSH send, TTS synthesis, and playback each have their
+  own worker/queue.
+
 ## [1.3.12] - 2026-12-26
 
 ### Changed
@@ -267,6 +285,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.13]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.13
 [1.3.12]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.12
 [1.3.11]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.11
 [1.3.10]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.10

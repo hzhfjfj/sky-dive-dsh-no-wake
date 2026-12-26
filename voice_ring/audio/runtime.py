@@ -23,6 +23,7 @@ from .. import config
 from ..asr.base import recognize_pcm
 from ..config import EngineConfig
 from ..core.engine import VoiceEngine
+from ..core.streaming import merge_stream_text
 from ..dsh_bridge import DshBridge
 from ..cerebellum_takeover import (
     CerebellumTakeover,
@@ -213,6 +214,14 @@ class AudioRuntime:
         self._progress_last_spoken_at = 0.0
         self._progress_last_event_at = 0.0
         self._progress_last_text = ""
+        # Streaming ASR is assembled on a brain-side worker while the ASR
+        # worker keeps recognizing the next overlapping slice.
+        self._stream_id = 0
+        self._stream_active = False
+        self._stream_end_bytes = 0
+        self._stream_latest_uid = 0
+        self._stream_texts: dict[int, str] = {}
+        self._stream_cancelled: set[int] = set()
 
         self._device = device
         self._custom_source = source is not None
@@ -246,6 +255,12 @@ class AudioRuntime:
         # while the current command is being handed to the main brain.
         self._dsh_send_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="voice-ring-dsh-send"
+        )
+        self._stream_asr_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="voice-ring-stream-asr"
+        )
+        self._stream_assembly_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="voice-ring-stream-assembly"
         )
         self._noise_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="voice-ring-noise"
@@ -398,6 +413,14 @@ class AudioRuntime:
             self._dsh_send_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
+        try:
+            self._stream_asr_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._stream_assembly_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
         self._worker.close()
         if self._takeover is not None:
             try:
@@ -501,6 +524,7 @@ class AudioRuntime:
         if not self._listening:
             return
         self.vad.feed(data)
+        self._maybe_stream_partial()
         for window in self._collector.feed(data):
             with self._state_lock:
                 epoch = self._epoch
@@ -526,14 +550,143 @@ class AudioRuntime:
     def _worker_error(self, message: str) -> None:
         self.events.emit("log", message)
 
+    def _streaming_enabled(self) -> bool:
+        engine = getattr(self, "engine", None)
+        return bool(
+            config.STREAMING_ASR
+            and engine is not None
+            and not getattr(engine.config, "wake_word_required", True)
+        )
+
     def _on_speech_start(self) -> None:
         if self._listening:
+            if self._streaming_enabled():
+                self._stream_id += 1
+                self._stream_active = True
+                self._stream_end_bytes = 0
+                uid = self._stream_id
+                try:
+                    self._stream_assembly_executor.submit(self._stream_begin, uid)
+                except RuntimeError:
+                    pass
             if self.warmup_qa_active():
                 self._stop_all_tts()
             with self._state_lock:
                 self._voice_active = True
                 self._last_voice_at = time.monotonic()
             self.events.emit("state", "正在听…", state="speech_start")
+
+    def _maybe_stream_partial(self) -> None:
+        if (
+            not self._stream_active
+            or not self._streaming_enabled()
+            or not self.vad.in_speech
+        ):
+            return
+        audio = self.vad.speech_audio
+        end = len(audio)
+        threshold = config.STREAM_PARTIAL_MS * self.sample_rate * 2 // 1000
+        if end - self._stream_end_bytes < threshold:
+            return
+        overlap = config.STREAM_OVERLAP_MS * self.sample_rate * 2 // 1000
+        start = max(0, self._stream_end_bytes - overlap)
+        chunk = audio[start:end]
+        self._stream_end_bytes = end
+        self._submit_stream_job(self._stream_id, chunk, False, 0)
+
+    def _submit_stream_job(
+        self, uid: int, chunk: bytes, is_final: bool, duration_ms: int
+    ) -> None:
+        try:
+            self._stream_asr_executor.submit(
+                self._stream_asr_job, uid, chunk, is_final, duration_ms
+            )
+        except RuntimeError:
+            pass
+
+    def _stream_asr_job(
+        self, uid: int, chunk: bytes, is_final: bool, duration_ms: int
+    ) -> None:
+        text = ""
+        try:
+            if chunk:
+                text = recognize_pcm(self.asr, chunk)
+        except Exception as exc:  # noqa: BLE001 - one bad slice must not kill streaming
+            self.events.emit("log", f"流式 ASR 异常：{exc}")
+        try:
+            self._stream_assembly_executor.submit(
+                self._stream_assemble_result, uid, text, is_final, duration_ms
+            )
+        except RuntimeError:
+            pass
+
+    def _stream_asr_cancel(self, uid: int) -> None:
+        try:
+            self._stream_assembly_executor.submit(
+                self._stream_cancel_assembly, uid
+            )
+        except RuntimeError:
+            pass
+
+    def _stream_begin(self, uid: int) -> None:
+        self._stream_latest_uid = uid
+        self._stream_texts = {
+            key: value for key, value in self._stream_texts.items() if key >= uid
+        }
+
+    def _stream_cancel_assembly(self, uid: int) -> None:
+        self._stream_cancelled.add(uid)
+        self._stream_texts.pop(uid, None)
+
+    def _stream_assemble_result(
+        self, uid: int, text: str, is_final: bool, duration_ms: int
+    ) -> None:
+        # A newer utterance has already started; old partials are stale.
+        if uid < self._stream_latest_uid:
+            return
+        if uid in self._stream_cancelled:
+            if is_final:
+                self._stream_cancelled.discard(uid)
+        else:
+            merged = merge_stream_text(self._stream_texts.get(uid, ""), text)
+            if merged:
+                self._stream_texts[uid] = merged
+            if is_final:
+                final_text = self._stream_texts.pop(uid, merged)
+                if final_text.strip():
+                    self.events.emit(
+                        "stream_final",
+                        f"流式识别完成：{final_text}",
+                        text=final_text,
+                        duration_ms=duration_ms,
+                    )
+                    self.engine.submit_text(final_text)
+                return
+        if is_final:
+            self._stream_texts.pop(uid, None)
+
+    def _finish_stream_current(self, pcm: bytes, duration_ms: int) -> None:
+        if not self._stream_active:
+            return
+        uid = self._stream_id
+        overlap = config.STREAM_OVERLAP_MS * self.sample_rate * 2 // 1000
+        end = min(self._stream_end_bytes, len(pcm))
+        start = max(0, end - overlap)
+        chunk = pcm[start:]
+        self._stream_active = False
+        self._stream_end_bytes = 0
+        self._submit_stream_job(uid, chunk, True, duration_ms)
+
+    def _cancel_stream_current(self) -> None:
+        if not self._stream_active:
+            return
+        uid = self._stream_id
+        self._stream_active = False
+        self._stream_end_bytes = 0
+        try:
+            self._stream_asr_executor.submit(self._stream_asr_cancel, uid)
+        except RuntimeError:
+            pass
 
     def _on_utterance(self, pcm: bytes, duration_ms: int) -> None:
         if not self._listening:
@@ -543,6 +696,7 @@ class AudioRuntime:
             self._last_voice_at = time.monotonic()
         ok, reason = prefilter_segment(pcm, duration_ms)
         if not ok:
+            self._cancel_stream_current()
             self.events.emit("log", reason)
             return
 
@@ -565,14 +719,24 @@ class AudioRuntime:
                 if error:
                     self.events.emit("log", "环境音库提示：" + error)
                 if decision.drop:
+                    self._cancel_stream_current()
                     self.events.emit("state", "环境音忽略", state="noise_drop")
                     return
             except Exception as exc:  # noqa: BLE001 - gate fails open to ASR
                 self.events.emit("log", f"环境音预筛异常（放行进入识别）：{exc}")
 
         if self.warmup_qa_active() or self.awaiting_warmup_answer():
+            self._cancel_stream_current()
             if self._handle_warmup_answer(pcm, has_speech):
                 return
+
+        if self._stream_active:
+            self.events.emit(
+                "log",
+                f"检测到语音段 {duration_ms}ms，流式识别完成，立即交给大脑",
+            )
+            self._finish_stream_current(pcm, duration_ms)
+            return
 
         self.events.emit("log", f"检测到语音段 {duration_ms}ms，进入环形缓存")
         self.engine.on_chunk(pcm, self.clock.now_ms())

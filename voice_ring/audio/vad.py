@@ -61,10 +61,23 @@ class EnergyVad:
         self._silence_ms = 0
         self._trailing_silence_bytes = 0
         self._pending = bytearray()
+        self._last_voiced_end = 0
 
     @property
     def in_speech(self) -> bool:
         return self._in_speech
+
+    @property
+    def speech_audio(self) -> bytes:
+        """Current speech buffer up to the last voiced frame.
+
+        Used by streaming partial recognition so trailing silence is not fed
+        into an ASR chunk. The final utterance callback still receives the
+        complete segment.
+        """
+        if not self._in_speech:
+            return b""
+        return bytes(self._buffer[: self._last_voiced_end])
 
     @property
     def current_db(self) -> float:
@@ -82,6 +95,7 @@ class EnergyVad:
         self._silence_ms = 0
         self._trailing_silence_bytes = 0
         self._pending.clear()
+        self._last_voiced_end = 0
 
     def feed(self, data: bytes) -> None:
         if not data:
@@ -125,6 +139,7 @@ class EnergyVad:
                 self._buffer = bytearray(b"".join(self._pre_roll))
                 self._pre_roll.clear()
                 self._total_ms = len(self._buffer) * 1000 // (cfg.sample_rate * 2)
+                self._last_voiced_end = len(self._buffer)
                 # The attack confirmation guarantees this much voiced audio.
                 self._voiced_ms = cfg.attack_ms
                 self._silence_ms = 0
@@ -140,6 +155,7 @@ class EnergyVad:
             self._voiced_ms += cfg.frame_ms
             self._silence_ms = 0
             self._trailing_silence_bytes = 0
+            self._last_voiced_end = len(self._buffer)
         else:
             self._silence_ms += cfg.frame_ms
             self._trailing_silence_bytes += len(frame)
@@ -170,5 +186,6 @@ class EnergyVad:
         self._total_ms = 0
         self._voiced_ms = 0
         self._attack_ms = 0
+        self._last_voiced_end = 0
         if had_enough_speech and out and self.on_utterance is not None:
             self.on_utterance(out, duration_ms)
