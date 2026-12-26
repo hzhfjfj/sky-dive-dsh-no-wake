@@ -18,7 +18,7 @@ tools.
 ▶ **[Watch the 30-second demo with audio](docs/demo.mp4)** ·
 [what is real in the demo](docs/DEMO.md)
 
-> **No-wake edition (open-mic).** This is the no-wake edition of sky-dive-dsh: speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This edition waits for 1.5 seconds of silence before ending a speech segment. The wake-word edition is [sky-dive-dsh](https://github.com/hzhfjfj/sky-dive-dsh).
+> **No-wake edition (open-mic).** This is the no-wake edition of sky-dive-dsh: speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This edition waits for 2.5 seconds of silence before ending a speech segment. The wake-word edition is [sky-dive-dsh](https://github.com/hzhfjfj/sky-dive-dsh).
 
 ```text
 screen/window ── eyes (vision model) ─┐
@@ -75,11 +75,13 @@ the eyes send images; the cerebellum handles text.
   working, a new voice command cancels the current turn and sends a new prompt.
 - The final DSH reply is returned to sky-dive-dsh for TTS. A reply from a turn
   that existed before a new voice command is suppressed.
-- Progress narration for long tasks: an agent can send short progress lines to
-  the local `POST /progress` endpoint; the backend speaks them on a
-  low-priority queue. If DSH waits more than about 20 seconds with no progress,
-  it automatically adds “still working” so the stream does not go silent. A
-  final reply cancels queued progress.
+- Automatic visual progress for long tasks: after a voice task is sent to DSH,
+  the backend uses the eyes to watch the right-hand non-streaming screen, asks
+  the local vision model which step is visible, and sends only changed progress
+  through `/progress`. It stops when the final reply arrives. It reports progress
+  only and does not read passwords, one-time codes, QR contents, or recovery
+  codes. Enabled by default; set `VOICE_RING_EYE_PROGRESS=0` to disable, and
+  `VOICE_RING_EYE_REGION` to change the watched area.
 - On startup the plugin checks `/status` for listening, microphone input,
   cerebellum, and TTS health. During operation, if microphone input blocks stop
   progressing while the backend keeps reconnecting its input stream, the host

@@ -10,6 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
+# Most tests use fake screens/conversations; keep the automatic eye monitor out
+# of their way. Dedicated monitor tests construct it with injected fakes.
+os.environ.setdefault("VOICE_RING_EYE_PROGRESS", "0")
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

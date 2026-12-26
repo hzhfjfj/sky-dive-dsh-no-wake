@@ -24,6 +24,7 @@ from ..asr.base import recognize_pcm
 from ..config import EngineConfig
 from ..core.engine import VoiceEngine
 from ..dsh_bridge import DshBridge
+from ..progress_eye import EyeProgressMonitor, eye_progress_enabled
 from ..core.scheduler import Clock, MonotonicClock, TimerScheduler
 from ..events import EventBus
 from ..feedback.tts import sanitize_for_tts
@@ -43,8 +44,6 @@ from .vad import EnergyVad, VadConfig
 # Used only when the model cannot produce the short, command-specific
 # pre-action acknowledgement. Spoken before a voice command is handed to DSH.
 DSH_ACK_FALLBACK_TEXT = "收到。"
-DSH_PROGRESS_HEARTBEAT_S = 20.0
-DSH_PROGRESS_FALLBACK_TEXT = "还在处理，没卡住，稍等一下。"
 
 
 class _NoiseWindowCollector:
@@ -167,6 +166,8 @@ class AudioRuntime:
         self._voice_active = False
         self._last_voice_at: float | None = None
         self._last_user_command_at: float | None = None
+        self._last_voice_command = ""
+        self._eye_monitor: EyeProgressMonitor | None = None
         self._dialogue: deque[tuple[str, str]] = deque(maxlen=24)
         self._dialogue_version = 0
         self._dialogue_lock = threading.RLock()
@@ -380,6 +381,12 @@ class AudioRuntime:
         except Exception:  # noqa: BLE001
             pass
         self._worker.close()
+        if self._eye_monitor is not None:
+            try:
+                self._eye_monitor.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._eye_monitor = None
         try:
             self.stop_dsh_bridge()
         except Exception:  # noqa: BLE001
@@ -770,6 +777,22 @@ class AudioRuntime:
                 return False
             return True
 
+    def _on_eye_progress(self, text: str) -> None:
+        if self.awaiting_dsh_reply():
+            self._on_dsh_progress(text)
+
+    def _ensure_eye_monitor(self) -> None:
+        if not eye_progress_enabled():
+            return
+        if self._eye_monitor is None:
+            self._eye_monitor = EyeProgressMonitor(
+                self._on_eye_progress,
+                should_run=self.awaiting_dsh_reply,
+                get_task=lambda: self._last_voice_command,
+                on_error=lambda message: self.events.emit("log", message),
+            )
+        self._eye_monitor.start()
+
     def _on_dsh_progress(self, text: str) -> None:
         speech = sanitize_for_tts(text or "")[:160]
         if not speech:
@@ -817,19 +840,9 @@ class AudioRuntime:
     def _progress_loop(self) -> None:
         while not self._progress_stop.wait(0.5):
             try:
-                self._flush_progress()
-                if not self.awaiting_dsh_reply():
-                    continue
-                with self._progress_lock:
-                    pending = self._progress_pending
-                    last = self._progress_last_spoken_at
-                if pending:
-                    continue
-                if last and time.monotonic() - last < DSH_PROGRESS_HEARTBEAT_S:
-                    continue
-                with self._progress_lock:
-                    if not self._progress_pending:
-                        self._progress_pending = DSH_PROGRESS_FALLBACK_TEXT
+                # Only retry explicit progress messages that were blocked by
+                # higher-priority speech. Never invent a generic "still
+                # working" line here.
                 self._flush_progress()
             except Exception as exc:  # noqa: BLE001
                 self.events.emit("log", f"进度语音线程异常：{exc}")
@@ -934,6 +947,7 @@ class AudioRuntime:
         self._clear_warmup_qa()
         with self._state_lock:
             self._last_user_command_at = time.monotonic()
+            self._last_voice_command = content
         record = getattr(self, "_record_dialogue", None)
         if callable(record):
             record("user", content)
@@ -1055,12 +1069,13 @@ class AudioRuntime:
             "last_dsh_ack": self._last_dsh_ack,
             "progress_pending": self._progress_pending,
             "last_progress_spoken": self._progress_last_text,
-            "progress_heartbeat_seconds": DSH_PROGRESS_HEARTBEAT_S,
+            "eye_progress_enabled": eye_progress_enabled(),
             "last_recognition": getattr(self.engine, "last_recognition", None),
             "input_device": getattr(self.source, "device_label", ""),
             "wake_word_required": bool(
                 getattr(getattr(self.engine, "config", None), "wake_word_required", True)
             ),
+            "vad_silence_ms": config.VAD_SILENCE_MS,
             "input_blocks": self._input_blocks,
             "input_block_ms": getattr(self.source, "block_ms", None),
             "input_restarts": self._input_restarts,
@@ -1085,6 +1100,7 @@ class AudioRuntime:
             return False, "运行时已关闭"
         if self._dsh_bridge is not None and self._dsh_bridge.active:
             self._ensure_progress_thread()
+            self._ensure_eye_monitor()
             return True, f"http://127.0.0.1:{self._dsh_bridge.port}"
         self._dsh_port = int(port if port is not None else self._dsh_port)
         bridge = DshBridge(
@@ -1100,6 +1116,7 @@ class AudioRuntime:
             return False, message
         self._dsh_bridge = bridge
         self._ensure_progress_thread()
+        self._ensure_eye_monitor()
         self.events.emit(
             "dsh",
             f"DSH 语音桥已启动：{message}",

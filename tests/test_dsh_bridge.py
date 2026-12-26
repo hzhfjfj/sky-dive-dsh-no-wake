@@ -212,7 +212,7 @@ def _tone_pcm() -> bytes:
     silence1 = np.zeros(int(0.3 * sr))
     t = np.arange(int(1.2 * sr)) / sr
     tone = np.sin(2 * np.pi * 1000 * t) * 7000
-    silence2 = np.zeros(int(2.0 * sr))
+    silence2 = np.zeros(int(3.0 * sr))
     return np.concatenate([silence1, tone, silence2]).astype("<i2").tobytes()
 
 

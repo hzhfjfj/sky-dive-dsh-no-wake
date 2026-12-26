@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.2] - 2026-12-26
+
+### Changed
+
+- No-wake VAD trailing silence increased from 1.5 seconds to 2.5 seconds so
+  natural pauses do not cut a sentence too early.
+- Removed the automatic generic “还在处理，没卡住，稍等一下” progress line.
+  `POST /progress` now speaks only actual, step-level updates; a final reply
+  still cancels queued old progress.
+- Added automatic eye monitoring: while a voice-triggered DSH task is running,
+  the local vision model reviews the right-hand non-streaming screen every few
+  seconds. Only meaningful visual changes are spoken, and sensitive values are
+  scrubbed. Monitoring starts with the task and stops on the final reply.
+
 ## [1.3.1] - 2026-12-26
 
 ### Added
@@ -147,6 +161,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.2]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.2
 [1.3.1]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.1
 [1.3.0]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.0
 [1.2.2]: https://github.com/hzhfjfj/sky-dive-dsh/releases/tag/v1.2.2
