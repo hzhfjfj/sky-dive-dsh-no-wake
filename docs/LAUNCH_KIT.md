@@ -30,11 +30,11 @@ Python 环境、依赖、耳朵模型和 Ollama 准备。
 
 ## Links to include
 
-- Repository: https://github.com/hzhfjfj/sky-dive-dsh
-- Release: https://github.com/hzhfjfj/sky-dive-dsh/releases/latest
-- Demo: https://github.com/hzhfjfj/sky-dive-dsh/blob/main/docs/demo.mp4
-- English README: https://github.com/hzhfjfj/sky-dive-dsh/blob/main/README.en.md
-- Chinese README: https://github.com/hzhfjfj/sky-dive-dsh/blob/main/README.md
+- Repository: https://github.com/hzhfjfj/sky-dive-dsh-no-wake
+- Release: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/latest
+- Demo: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/docs/demo.mp4
+- English README: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/README.en.md
+- Chinese README: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/README.md
 
 ## DSH / Sky Dive community
 
@@ -47,8 +47,8 @@ Python 环境、依赖、耳朵模型和 Ollama 准备。
 - 本地小脑：qwen3.5:4b 前置确认，主脑仍是 DSH
 - Windows 一键 setup.ps1：环境、依赖、模型、Ollama 准备
 
-30 秒演示：https://github.com/hzhfjfj/sky-dive-dsh/blob/main/docs/demo.mp4
-仓库：https://github.com/hzhfjfj/sky-dive-dsh
+30 秒演示：https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/docs/demo.mp4
+仓库：https://github.com/hzhfjfj/sky-dive-dsh-no-wake
 
 欢迎 DSH 用户试用和提 issue；也欢迎指出真实使用中的安装/识别问题。
 ```
@@ -74,9 +74,9 @@ downloads the ASR/VAD models, and prepares Ollama. DSH plugin installation is
 still a UI step.
 
 30-second demo (real local vision/ASR/TTS outputs, assembled as a montage):
-https://github.com/hzhfjfj/sky-dive-dsh/blob/main/docs/demo.mp4
+https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/docs/demo.mp4
 
-Repo: https://github.com/hzhfjfj/sky-dive-dsh
+Repo: https://github.com/hzhfjfj/sky-dive-dsh-no-wake
 
 I am especially interested in feedback on installation friction, local model
 latency, and ASR accuracy on real desktop noise. The demo is a composite, not a
@@ -123,9 +123,9 @@ what did not work.
 安装方面我把踩过的坑都写进了 README：Git 安装报“未声明组合包”、Git
 包缺少 .venv/models、DSH profile 配置覆盖、旧插件占端口/麦克风等。
 
-30 秒演示：https://github.com/hzhfjfj/sky-dive-dsh/blob/main/docs/demo.mp4
-仓库：https://github.com/hzhfjfj/sky-dive-dsh
-英文 README：https://github.com/hzhfjfj/sky-dive-dsh/blob/main/README.en.md
+30 秒演示：https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/docs/demo.mp4
+仓库：https://github.com/hzhfjfj/sky-dive-dsh-no-wake
+英文 README：https://github.com/hzhfjfj/sky-dive-dsh-no-wake/blob/main/README.en.md
 ```
 
 ## 知乎 / B站 / 小红书
@@ -141,7 +141,7 @@ what did not work.
 都放在 GitHub。
 
 视频：30 秒演示（B站可直接上传 docs/demo.mp4）
-仓库：https://github.com/hzhfjfj/sky-dive-dsh
+仓库：https://github.com/hzhfjfj/sky-dive-dsh-no-wake
 ```
 
 B站简介建议：
@@ -154,7 +154,7 @@ B站简介建议：
 
 ## Checklist
 
-- [ ] Publish v1.2.2 release and use the latest tag in posts.
+- [ ] Publish v1.3.0 release and use the latest tag in posts.
 - [x] Submit to the DSH Hub catalog: https://github.com/coderPerseus/dsh-hub/issues/128
 - [ ] Pin the release / repository where appropriate.
 - [ ] Post to DSH / Sky Dive community first; answer real questions.

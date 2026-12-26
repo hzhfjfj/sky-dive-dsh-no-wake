@@ -2,9 +2,9 @@
 
 English | [中文](README.md)
 
-[![tests](https://github.com/hzhfjfj/sky-dive-dsh/actions/workflows/tests.yml/badge.svg)](https://github.com/hzhfjfj/sky-dive-dsh/actions/workflows/tests.yml)
-[![release](https://img.shields.io/github/v/release/hzhfjfj/sky-dive-dsh)](https://github.com/hzhfjfj/sky-dive-dsh/releases/latest)
-[![license](https://img.shields.io/github/license/hzhfjfj/sky-dive-dsh)](LICENSE)
+[![tests](https://github.com/hzhfjfj/sky-dive-dsh-no-wake/actions/workflows/tests.yml/badge.svg)](https://github.com/hzhfjfj/sky-dive-dsh-no-wake/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/hzhfjfj/sky-dive-dsh-no-wake)](https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/latest)
+[![license](https://img.shields.io/github/license/hzhfjfj/sky-dive-dsh-no-wake)](LICENSE)
 
 **Sky Dive's DSH edition: eyes, ears, a mouth, and a local cerebellum for DeepSeek Harness.**
 
@@ -18,7 +18,7 @@ tools.
 ▶ **[Watch the 30-second demo with audio](docs/demo.mp4)** ·
 [what is real in the demo](docs/DEMO.md)
 
-> **`no-wake-word` branch: open-mic variant.** Speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This branch waits for 1.5 seconds of silence before ending a speech segment.
+> **No-wake edition (open-mic).** This is the no-wake edition of sky-dive-dsh: speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This edition waits for 1.5 seconds of silence before ending a speech segment. The wake-word edition is [sky-dive-dsh](https://github.com/hzhfjfj/sky-dive-dsh).
 
 ```text
 screen/window ── eyes (vision model) ─┐
@@ -31,7 +31,7 @@ DSH final reply ─────────────────────�
 | Part | Job | Default model / engine | Notes |
 |---|---|---|---|
 | **Eyes** | Screen/window capture, image understanding, visual Q&A | Ollama `qwen3.5:4b` vision-language model | OpenAI-compatible vision models supported; images go only to the configured vision service |
-| **Ears** | Microphone capture, VAD, offline ASR | sherpa-onnx Paraformer-small; Silero VAD; Bloom background filter | This branch sends complete speech segments by default; optional “小D” wake word; ASR runs locally |
+| **Ears** | Microphone capture, VAD, offline ASR | sherpa-onnx Paraformer-small; Silero VAD; Bloom background filter | This edition sends complete speech segments by default; optional “小D” wake word; ASR runs locally |
 | **Mouth** | DSH replies to speech, long-text segmentation, interruptible playback | Edge TTS `zh-CN-XiaoxiaoNeural` (online default) | Windows SAPI offline fallback and optional local VITS; Markdown is cleaned |
 | **Local cerebellum** | Fast pre-ack, intent routing, semantic duplicate checks | Ollama `qwen3.5:4b` text model | Falls back to the Voice Ring model config when unavailable |
 | **Main brain** | Conversation, tasks, tool calls | The model you configure in DSH | sky-dive-dsh does not replace the main brain |
@@ -51,7 +51,7 @@ the eyes send images; the cerebellum handles text.
 
 ### Ears
 
-- This branch is open-mic by default: complete speech segments go to DSH
+- This edition is open-mic by default: complete speech segments go to DSH
   without a wake word. If you say “小D”, it is still stripped automatically.
 - Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate.
 - 16 kHz PCM, VAD, a 64-chunk ring buffer, and Bloom background-noise filtering.
@@ -126,7 +126,7 @@ Useful switches:
 ### Manual setup
 
 ```powershell
-git clone https://github.com/hzhfjfj/sky-dive-dsh.git sky-dive-dsh
+git clone https://github.com/hzhfjfj/sky-dive-dsh-no-wake.git sky-dive-dsh
 cd sky-dive-dsh
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
@@ -187,7 +187,7 @@ repository install and local-directory install work.
 2. DSH: **Plugins → Add plugin → Git repository** and use:
 
    ```text
-   https://github.com/hzhfjfj/sky-dive-dsh
+   https://github.com/hzhfjfj/sky-dive-dsh-no-wake
    ```
 
 3. Open the sky-dive-dsh plugin config and set `projectDir` to the prepared
@@ -202,10 +202,10 @@ If your DSH installation provides the CLI, let DSH's plugin manager install it
 
 ```powershell
 # Desktop profile
-npx @deepseek-ai/dsh plugin --profile desktop add github:hzhfjfj/sky-dive-dsh
+npx @deepseek-ai/dsh plugin --profile desktop add github:hzhfjfj/sky-dive-dsh-no-wake
 
 # Web profile
-npx @deepseek-ai/dsh plugin --profile web add github:hzhfjfj/sky-dive-dsh
+npx @deepseek-ai/dsh plugin --profile web add github:hzhfjfj/sky-dive-dsh-no-wake
 ```
 
 A CLI install also does not create `.venv`/models or fill in `projectDir`; point
@@ -230,7 +230,7 @@ install` or frontend build. Save config and restart the plugin or backend.
 - Open `http://127.0.0.1:8765/status`; the JSON should contain
   `"listening": true`.
 - The DSH plugin overlay/sidebar should appear.
-- Speak directly (no “小D” needed in this branch); you should get a pre-ack,
+- Speak directly (no “小D” needed in this edition); you should get a pre-ack,
   then the DSH final reply through the mouth.
 - If the backend does not start, check `projectDir`, `pythonExe`, dependencies,
   and models. Disable the plugin and run
@@ -414,7 +414,7 @@ back to SAPI. Restart the plugin/backend after changing TTS settings.
 With the DSH plugin enabled, the backend starts automatically. Then say:
 
 ```text
-the task you want to give DSH (no wake word in this branch)
+the task you want to give DSH (no wake word in this edition)
 ```
 
 After recognition, the local cerebellum makes a fast judgment, DSH executes the

@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-26
+
+### Added
+
+- Separate **no-wake edition** repository: speech segments are sent directly
+  to DSH without requiring a wake word; saying “小D” is still recognized and
+  stripped.
+- The wake-word gate can be restored with
+  `VOICE_RING_WAKE_WORD_REQUIRED=1`.
+- 1.5-second trailing silence for VAD utterance boundaries, so natural pauses
+  do not end a sentence too early.
+
+### Fixed
+
+- No-wake mode no longer carries an old empty or incomplete ASR segment into
+  a later utterance. This stale segment used to make a new command exceed the
+  12-second validity window and be discarded as `stage=time`.
+
 ## [1.2.2] - 2026-12-24
 
 ### Fixed
@@ -118,6 +136,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.0]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.0
 [1.2.2]: https://github.com/hzhfjfj/sky-dive-dsh/releases/tag/v1.2.2
 [1.2.1]: https://github.com/hzhfjfj/sky-dive-dsh/releases/tag/v1.2.1
 [1.2.0]: https://github.com/hzhfjfj/sky-dive-dsh/releases/tag/v1.2.0

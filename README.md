@@ -2,9 +2,9 @@
 
 中文 | [English](README.en.md)
 
-[![tests](https://github.com/hzhfjfj/sky-dive-dsh/actions/workflows/tests.yml/badge.svg)](https://github.com/hzhfjfj/sky-dive-dsh/actions/workflows/tests.yml)
-[![release](https://img.shields.io/github/v/release/hzhfjfj/sky-dive-dsh)](https://github.com/hzhfjfj/sky-dive-dsh/releases/latest)
-[![license](https://img.shields.io/github/license/hzhfjfj/sky-dive-dsh)](LICENSE)
+[![tests](https://github.com/hzhfjfj/sky-dive-dsh-no-wake/actions/workflows/tests.yml/badge.svg)](https://github.com/hzhfjfj/sky-dive-dsh-no-wake/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/hzhfjfj/sky-dive-dsh-no-wake)](https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/latest)
+[![license](https://img.shields.io/github/license/hzhfjfj/sky-dive-dsh-no-wake)](LICENSE)
 
 **Sky Dive 的 DSH 版：给 DSH 装上眼睛、耳朵、嘴巴和本地小脑。**
 
@@ -12,12 +12,12 @@
 
 ▶ **[查看带声音的 30 秒演示](docs/demo.mp4)** · [演示说明](docs/DEMO.md)
 
-> **`no-wake-word` 分支：无唤醒词版本。** 本分支默认打开麦克风后直接识别，不需要说“小D”。设置环境变量 `VOICE_RING_WAKE_WORD_REQUIRED=1` 可恢复唤醒词门槛。无唤醒词会增加背景人声误触发和自身 TTS 回声风险，建议先在安静环境测试。当前断句等待为 1.5 秒静音；如果说完后希望更快提交，可以再调短。
+> **无唤醒词版（open-mic edition）。** 这是 sky-dive-dsh 的无唤醒词版本，默认打开麦克风后直接识别，不需要说“小D”。设置环境变量 `VOICE_RING_WAKE_WORD_REQUIRED=1` 可恢复唤醒词门槛。无唤醒词会增加背景人声误触发和自身 TTS 回声风险，建议先在安静环境测试。当前断句等待为 1.5 秒静音；如果说完后希望更快提交，可以再调短。唤醒词版本见 [sky-dive-dsh](https://github.com/hzhfjfj/sky-dive-dsh)。
 
 sky-dive-dsh 是 DSH 的感官层，不是一个只会听命令、念答案的语音助手。它让 DSH 同时具备视觉、听觉、发声和本地快速判断：
 
 - **眼睛**：看屏幕或窗口截图，把画面交给视觉模型理解；
-- **耳朵**：持续听麦克风，做 VAD 和离线语音识别（本分支可选唤醒词，默认不要求）；
+- **耳朵**：持续听麦克风，做 VAD 和离线语音识别（本版本可选唤醒词，默认不要求）；
 - **嘴巴**：把 DSH 的最终回复转成语音播报；
 - **本地小脑**：用 Ollama 做低延迟的前置确认、意图路由和语义判重。
 
@@ -34,7 +34,7 @@ DSH 最终回复 ───────────────────→ �
 | 部位 | 负责什么 | 默认模型 / 引擎 | 说明 |
 |---|---|---|---|
 | **眼睛** | 屏幕/窗口截图、图像理解、视觉问答 | Ollama `qwen3.5:4b`（视觉语言模型） | 支持 OpenAI 兼容视觉模型；图片只发给配置的模型服务 |
-| **耳朵** | 麦克风采集、VAD、离线 ASR | sherpa-onnx Paraformer-small；Silero VAD；Bloom 环境音过滤 | 本分支默认发送完整语音段；可选“小D”唤醒词；语音输入输出都在本机处理 |
+| **耳朵** | 麦克风采集、VAD、离线 ASR | sherpa-onnx Paraformer-small；Silero VAD；Bloom 环境音过滤 | 本版本默认发送完整语音段；可选“小D”唤醒词；语音输入输出都在本机处理 |
 | **嘴巴** | DSH 回复转语音、长文分段、打断旧播报 | Edge TTS `zh-CN-XiaoxiaoNeural`（默认，在线） | 可切换 Windows SAPI 离线回退或本地 VITS；会清理 Markdown |
 | **本地小脑** | 前置确认、意图路由、语义判重、短回复 | Ollama `qwen3.5:4b`（文本） | 本地模型不可用时降级到 Voice Ring 模型配置 |
 | **主脑** | 会话、任务、工具调用 | 你在 DSH 中配置的模型 | sky-dive-dsh 不接管主脑 |
@@ -52,7 +52,7 @@ DSH 最终回复 ───────────────────→ �
 
 ### 耳朵
 
-- 本分支默认无唤醒词：直接说完整语音段即可进入 DSH；如果说了“小D”，仍会自动剥离。
+- 本版本默认无唤醒词：直接说完整语音段即可进入 DSH；如果说了“小D”，仍会自动剥离。
 - 如需恢复唤醒词门槛，设置环境变量 `VOICE_RING_WAKE_WORD_REQUIRED=1`。
 - 16 kHz PCM、VAD、64 块环形缓存、Bloom 环境音过滤。
 - 12 秒语音段时效和 300 毫秒去重，既能接收较长的自然语言指令，也避免机器噪声和旧语音段误触发。
@@ -112,7 +112,7 @@ DSH 最终回复 ───────────────────→ �
 ### 1. 获取代码和 Python 依赖
 
 ```powershell
-git clone https://github.com/hzhfjfj/sky-dive-dsh.git sky-dive-dsh
+git clone https://github.com/hzhfjfj/sky-dive-dsh-no-wake.git sky-dive-dsh
 cd sky-dive-dsh
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
@@ -167,7 +167,7 @@ curl.exe -L -o models\vad\silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/
 2. 打开 DSH：**Plugins / 插件** → **Add plugin / 添加插件** → **Git 仓库**，填写：
 
    ```text
-   https://github.com/hzhfjfj/sky-dive-dsh
+   https://github.com/hzhfjfj/sky-dive-dsh-no-wake
    ```
 
 3. 安装成功后，打开 sky-dive-dsh 插件配置，把 `projectDir` 指向第 1 步准备好的本地 sky-dive-dsh 目录（含 `.venv` 和 `models/` 的目录），`pythonExe` 指向 `.venv\Scripts\python.exe`（或绝对路径）。
@@ -179,10 +179,10 @@ curl.exe -L -o models\vad\silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/
 
 ```powershell
 # Desktop profile
-npx @deepseek-ai/dsh plugin --profile desktop add github:hzhfjfj/sky-dive-dsh
+npx @deepseek-ai/dsh plugin --profile desktop add github:hzhfjfj/sky-dive-dsh-no-wake
 
 # Web profile
-npx @deepseek-ai/dsh plugin --profile web add github:hzhfjfj/sky-dive-dsh
+npx @deepseek-ai/dsh plugin --profile web add github:hzhfjfj/sky-dive-dsh-no-wake
 ```
 
 CLI 安装同样不会安装 `.venv` 或模型，也不会自动填好 `projectDir`；安装后仍需按下面的配置指向本地准备好的目录。
@@ -219,7 +219,7 @@ CLI 安装同样不会安装 `.venv` 或模型，也不会自动填好 `projectD
 原因通常是使用了旧版本仓库，或者选择了错误的目录：DSH 的 Git 仓库安装会读取仓库根目录的 `package.json`，并要求它声明 `dsh.bundle`。
 
 - 当前版本（`v1.1.2` 及以上）仓库根目录已经声明 DSH bundle，Git 仓库地址可以直接安装。
-- 如果仍看到该错误，请确认填的是 `https://github.com/hzhfjfj/sky-dive-dsh`，并重新安装/更新到最新版本。
+- 如果仍看到该错误，请确认填的是 `https://github.com/hzhfjfj/sky-dive-dsh-no-wake`，并重新安装/更新到最新版本。
 - 旧版本只能通过本地目录安装，选择包含 `package.json`、`cordis.patch.yml`、`index.js` 的那一层（仓库根目录或 `dsh-plugin/`）。
 
 ### 2. 安装成功，但浮窗显示“状态请求超时”“后端未连接”或“TTS 关闭”
@@ -362,7 +362,7 @@ DSH 插件启动的后端在做集成画面读取时，使用的是插件里的 
 - `--models-dir` 命令行参数；
 - 环境变量 `VOICE_RING_MODELS`。
 
-ASR 使用的是 sherpa-onnx Paraformer-small（中文，CPU）；VAD 使用 Silero。本分支默认不需要唤醒词；如果文本中出现“小D”或近音形式，会按拼音规则识别并剥离。设置 `VOICE_RING_WAKE_WORD_REQUIRED=1` 可恢复唤醒词门槛。
+ASR 使用的是 sherpa-onnx Paraformer-small（中文，CPU）；VAD 使用 Silero。本版本默认不需要唤醒词；如果文本中出现“小D”或近音形式，会按拼音规则识别并剥离。设置 `VOICE_RING_WAKE_WORD_REQUIRED=1` 可恢复唤醒词门槛。
 
 ### 嘴巴：TTS 引擎和模型
 
@@ -396,7 +396,7 @@ ASR 使用的是 sherpa-onnx Paraformer-small（中文，CPU）；VAD 使用 Sil
 启用 DSH 插件后，后端会自行启动；不需要手动运行语音服务。然后：
 
 ```text
-你想交给 DSH 的任务（本分支直接说，无需唤醒词）
+你想交给 DSH 的任务（本版本直接说，无需唤醒词）
 ```
 
 耳朵识别后，本地小脑做快速判断，DSH 在当前会话执行任务；DSH 执行过程中，新语音会取消当前回合并开始新指令；最终回复会通过嘴巴播报。

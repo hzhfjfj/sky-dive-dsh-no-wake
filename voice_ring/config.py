@@ -30,7 +30,7 @@ def _env_flag(name: str, default: bool) -> bool:
     return value.strip().lower() not in {"", "0", "false", "no", "off"}
 
 
-# This no-wake-word development branch defaults to open-mic recognition.
+# This no-wake edition defaults to open-mic recognition.
 # Set VOICE_RING_WAKE_WORD_REQUIRED=1 to restore the wake-word gate.
 WAKE_WORD_REQUIRED = _env_flag("VOICE_RING_WAKE_WORD_REQUIRED", False)
 

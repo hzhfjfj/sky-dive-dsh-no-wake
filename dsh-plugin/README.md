@@ -1,6 +1,6 @@
 # sky-dive-dsh DSH 插件
 
-> **`no-wake-word` 分支：** 后端默认使用无唤醒词模式。打开麦克风后，完整语音段会直接进入 DSH；设置环境变量 `VOICE_RING_WAKE_WORD_REQUIRED=1` 可恢复“小D”唤醒词门槛。
+> **无唤醒词版本：** 后端默认使用无唤醒词模式。打开麦克风后，完整语音段会直接进入 DSH；设置环境变量 `VOICE_RING_WAKE_WORD_REQUIRED=1` 可恢复“小D”唤醒词门槛。
 
 Sky Dive 的 DSH 版插件：给 DSH 加上眼睛、耳朵、嘴巴和本地小脑。插件负责启动、停止 sky-dive-dsh 后端；插件显示名、包名和行 id 都是 `sky-dive-dsh`。
 
