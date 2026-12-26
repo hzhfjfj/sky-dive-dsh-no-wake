@@ -95,6 +95,33 @@ def test_dsh_reply_skips_body_tts_when_it_repeats_the_ack():
     assert any(event.kind == "dsh_reply" for event in fake.events.events)
 
 
+def test_dsh_progress_uses_low_priority_tts():
+    spoken: list[str] = []
+
+    class Tts:
+        def speak_progress(self, text):
+            spoken.append(text)
+            return True
+
+    class Announcer:
+        enabled = True
+        tts = Tts()
+
+    fake = object.__new__(AudioRuntime)
+    fake._progress_lock = threading.RLock()
+    fake._progress_pending = ""
+    fake._progress_last_spoken_at = 0.0
+    fake._progress_last_event_at = 0.0
+    fake._progress_last_text = ""
+    fake.conversation = SimpleNamespace(announcer=Announcer())
+    fake.events = ListEventSink()
+
+    AudioRuntime._on_dsh_progress(fake, "正在处理，稍等一下")
+    assert spoken == ["正在处理，稍等一下"]
+    assert fake._progress_pending == ""
+    assert any(event.kind == "progress" for event in fake.events.events)
+
+
 def test_dsh_reply_announces_body_when_it_adds_information():
     spoken: list[str] = []
 

@@ -1067,6 +1067,15 @@ class TtsRouter:
                     if self._welcome_pending > 0:
                         self._welcome_pending -= 1
 
+    def speak_progress(self, text: str) -> bool:
+        """Speak a short lowest-priority progress update.
+
+        Progress shares the warm-up channel: it never interrupts a pre-ack or a
+        final reply, and a final reply cancels any queued progress. If higher
+        priority speech is active, this returns False and the runtime retries.
+        """
+        return self.speak_warmup(text)
+
     def speak_warmup(self, text: str) -> bool:
         """Queue a lowest-priority warm-up filler line.
 

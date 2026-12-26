@@ -36,9 +36,11 @@ def post_json(url, payload, headers=None):
 
 def test_bridge_pending_queue_reply_and_cors():
     replies = []
+    progress = []
     bridge = DshBridge(
         0,
         on_reply=replies.append,
+        on_progress=progress.append,
         status_provider=lambda: {"listening": True, "dsh_mode": True},
     )
     ok, base = bridge.start()
@@ -65,6 +67,14 @@ def test_bridge_pending_queue_reply_and_cors():
         assert replies == ["DSH 的最终回复"]
         assert headers.get("Access-Control-Allow-Origin") == origin
 
+        result, _ = post_json(
+            base + "/progress",
+            {"text": "正在处理，稍等一下"},
+            {"Origin": origin},
+        )
+        assert result["ok"] is True
+        assert progress == ["正在处理，稍等一下"]
+
         # Desktop DSH loads from its trusted custom scheme.
         dsh_origin = "dsh-app://dsh"
         status, headers = get_json(base + "/status", {"Origin": dsh_origin})
@@ -79,6 +89,8 @@ def test_bridge_pending_queue_reply_and_cors():
         assert status["last_pending_origin"] == origin
         assert status["reply_posts"] == 1
         assert status["last_reply_text"] == "DSH 的最终回复"
+        assert status["progress_posts"] == 1
+        assert status["last_progress_text"] == "正在处理，稍等一下"
 
         result, _ = post_json(
             base + "/client-event",

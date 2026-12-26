@@ -8,6 +8,7 @@ Endpoints (bound to 127.0.0.1 by default):
   GET  /status          runtime/queue status
   GET  /pending?since=N pending voice commands with id > N
   POST /reply           {"text": "..."} -> speak a DSH final reply
+  POST /progress        {"text": "..."} -> speak a short in-progress update
   POST /warmup          {"enabled": true|false} -> toggle warm-up
   OPTIONS *             CORS preflight for the DSH Web page
 """
@@ -55,6 +56,7 @@ class DshBridge:
         *,
         host: str = "127.0.0.1",
         on_reply: Callable[[str], None] | None = None,
+        on_progress: Callable[[str], None] | None = None,
         status_provider: Callable[[], dict] | None = None,
         on_warmup: Callable[[bool], dict] | None = None,
     ) -> None:
@@ -62,6 +64,7 @@ class DshBridge:
         self._requested_port = int(port)
         self._port = int(port)
         self._on_reply = on_reply
+        self._on_progress = on_progress
         self._status_provider = status_provider
         self._on_warmup = on_warmup
         self._lock = threading.RLock()
@@ -73,6 +76,9 @@ class DshBridge:
         self._reply_posts = 0
         self._last_reply_at = 0
         self._last_reply_text = ""
+        self._progress_posts = 0
+        self._last_progress_at = 0
+        self._last_progress_text = ""
         self._client_events = 0
         self._last_client_event: dict | None = None
         self._server: ThreadingHTTPServer | None = None
@@ -215,6 +221,38 @@ class DshBridge:
                     result = bridge.set_warmup_enabled(payload["enabled"])
                     self._json(200 if result.get("ok") else 503, result)
                     return
+                if parsed.path == "/progress":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                    except ValueError:
+                        length = 0
+                    if length <= 0 or length > MAX_CLIENT_EVENT_BYTES:
+                        self._json(
+                            413, {"ok": False, "error": "body too large or missing"}
+                        )
+                        return
+                    try:
+                        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except Exception as exc:  # noqa: BLE001
+                        self._json(400, {"ok": False, "error": f"invalid JSON: {exc}"})
+                        return
+                    text = (
+                        str(payload.get("text", "")).strip()
+                        if isinstance(payload, dict)
+                        else ""
+                    )
+                    if not text:
+                        self._json(400, {"ok": False, "error": "text is required"})
+                        return
+                    try:
+                        bridge.note_progress(text)
+                        if bridge._on_progress is not None:
+                            bridge._on_progress(text)
+                    except Exception as exc:  # noqa: BLE001
+                        self._json(500, {"ok": False, "error": str(exc)})
+                        return
+                    self._json(200, {"ok": True})
+                    return
                 if parsed.path != "/reply":
                     self._json(404, {"ok": False, "error": "not found"})
                     return
@@ -328,6 +366,12 @@ class DshBridge:
             self._last_reply_at = int(time.time() * 1000)
             self._last_reply_text = (text or "")[-1000:]
 
+    def note_progress(self, text: str = "") -> None:
+        with self._lock:
+            self._progress_posts += 1
+            self._last_progress_at = int(time.time() * 1000)
+            self._last_progress_text = (text or "")[-500:]
+
     def note_client_event(self, event: dict) -> None:
         kind = str(event.get("kind", "")).strip()[:80]
         if not kind:
@@ -366,6 +410,9 @@ class DshBridge:
             base["reply_posts"] = self._reply_posts
             base["last_reply_at"] = self._last_reply_at
             base["last_reply_text"] = self._last_reply_text
+            base["progress_posts"] = self._progress_posts
+            base["last_progress_at"] = self._last_progress_at
+            base["last_progress_text"] = self._last_progress_text
             base["client_events"] = self._client_events
             base["last_client_event"] = self._last_client_event
         return base

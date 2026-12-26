@@ -43,6 +43,8 @@ from .vad import EnergyVad, VadConfig
 # Used only when the model cannot produce the short, command-specific
 # pre-action acknowledgement. Spoken before a voice command is handed to DSH.
 DSH_ACK_FALLBACK_TEXT = "收到。"
+DSH_PROGRESS_HEARTBEAT_S = 20.0
+DSH_PROGRESS_FALLBACK_TEXT = "还在处理，没卡住，稍等一下。"
 
 
 class _NoiseWindowCollector:
@@ -197,6 +199,13 @@ class AudioRuntime:
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
         self._watchdog_idle_s = 5.0
+        self._progress_lock = threading.RLock()
+        self._progress_stop = threading.Event()
+        self._progress_thread: threading.Thread | None = None
+        self._progress_pending = ""
+        self._progress_last_spoken_at = 0.0
+        self._progress_last_event_at = 0.0
+        self._progress_last_text = ""
 
         self._device = device
         self._custom_source = source is not None
@@ -264,6 +273,10 @@ class AudioRuntime:
             self._warmup_answer_deadline = 0.0
             self._awaiting_dsh_reply = False
             self._dsh_reply_deadline = 0.0
+            self._progress_pending = ""
+            self._progress_last_spoken_at = 0.0
+            self._progress_last_event_at = 0.0
+            self._progress_last_text = ""
             self._warmup_qa_active = False
             self._warmup_qa_deadline = 0.0
             with self._dialogue_lock:
@@ -325,6 +338,10 @@ class AudioRuntime:
             self._warmup_answer_deadline = 0.0
             self._awaiting_dsh_reply = False
             self._dsh_reply_deadline = 0.0
+            self._progress_pending = ""
+            self._progress_last_spoken_at = 0.0
+            self._progress_last_event_at = 0.0
+            self._progress_last_text = ""
             self._warmup_qa_active = False
             self._warmup_qa_deadline = 0.0
         self.engine.enabled = False
@@ -734,9 +751,15 @@ class AudioRuntime:
             return True
 
     def _note_dsh_request(self) -> None:
+        now = time.monotonic()
         with self._state_lock:
             self._awaiting_dsh_reply = True
-            self._dsh_reply_deadline = time.monotonic() + 180.0
+            self._dsh_reply_deadline = now + 180.0
+        with self._progress_lock:
+            self._progress_pending = ""
+            self._progress_last_spoken_at = now
+            self._progress_last_event_at = now
+            self._progress_last_text = ""
 
     def awaiting_dsh_reply(self) -> bool:
         with self._state_lock:
@@ -746,6 +769,89 @@ class AudioRuntime:
                 self._awaiting_dsh_reply = False
                 return False
             return True
+
+    def _on_dsh_progress(self, text: str) -> None:
+        speech = sanitize_for_tts(text or "")[:160]
+        if not speech:
+            return
+        now = time.monotonic()
+        with self._progress_lock:
+            if (
+                speech == self._progress_last_text
+                and now - self._progress_last_spoken_at < 3.0
+            ):
+                return
+            self._progress_pending = speech
+            self._progress_last_event_at = now
+        self._flush_progress()
+
+    def _flush_progress(self) -> bool:
+        with self._progress_lock:
+            text = self._progress_pending
+        if not text:
+            return False
+        announcer = getattr(self.conversation, "announcer", None)
+        if getattr(announcer, "enabled", True) is False:
+            return False
+        tts = getattr(announcer, "tts", None)
+        speaker = getattr(tts, "speak_progress", None) or getattr(
+            tts, "speak_warmup", None
+        )
+        if not callable(speaker):
+            return False
+        try:
+            accepted = bool(speaker(text))
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"进度语音提交失败：{exc}")
+            return False
+        if not accepted:
+            return False
+        with self._progress_lock:
+            if self._progress_pending == text:
+                self._progress_pending = ""
+            self._progress_last_spoken_at = time.monotonic()
+            self._progress_last_text = text
+        self.events.emit("progress", f"进度语音：{text}", text=text)
+        return True
+
+    def _progress_loop(self) -> None:
+        while not self._progress_stop.wait(0.5):
+            try:
+                self._flush_progress()
+                if not self.awaiting_dsh_reply():
+                    continue
+                with self._progress_lock:
+                    pending = self._progress_pending
+                    last = self._progress_last_spoken_at
+                if pending:
+                    continue
+                if last and time.monotonic() - last < DSH_PROGRESS_HEARTBEAT_S:
+                    continue
+                with self._progress_lock:
+                    if not self._progress_pending:
+                        self._progress_pending = DSH_PROGRESS_FALLBACK_TEXT
+                self._flush_progress()
+            except Exception as exc:  # noqa: BLE001
+                self.events.emit("log", f"进度语音线程异常：{exc}")
+
+    def _ensure_progress_thread(self) -> None:
+        if self._progress_thread is not None and self._progress_thread.is_alive():
+            return
+        self._progress_stop.clear()
+        self._progress_thread = threading.Thread(
+            target=self._progress_loop,
+            name="voice-ring-progress",
+            daemon=True,
+        )
+        self._progress_thread.start()
+
+    def _stop_progress_thread(self) -> None:
+        self._progress_stop.set()
+        thread, self._progress_thread = self._progress_thread, None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.5)
+        with self._progress_lock:
+            self._progress_pending = ""
 
     def user_command_recent(self, seconds: float = 1.5) -> bool:
         """True only after a valid, wake-word-qualified user command."""
@@ -875,6 +981,11 @@ class AudioRuntime:
             with lock:
                 self._awaiting_dsh_reply = False
                 self._dsh_reply_deadline = 0.0
+        progress_lock = getattr(self, "_progress_lock", None)
+        if progress_lock is not None:
+            with progress_lock:
+                self._progress_pending = ""
+                self._progress_last_spoken_at = time.monotonic()
         self._last_dsh_reply = text
         record = getattr(self, "_record_dialogue", None)
         if callable(record):
@@ -942,6 +1053,9 @@ class AudioRuntime:
             "last_dsh_reply": self._last_dsh_reply[-1000:],
             "last_dsh_speech": self._last_dsh_speech[-1000:],
             "last_dsh_ack": self._last_dsh_ack,
+            "progress_pending": self._progress_pending,
+            "last_progress_spoken": self._progress_last_text,
+            "progress_heartbeat_seconds": DSH_PROGRESS_HEARTBEAT_S,
             "last_recognition": getattr(self.engine, "last_recognition", None),
             "input_device": getattr(self.source, "device_label", ""),
             "wake_word_required": bool(
@@ -970,11 +1084,13 @@ class AudioRuntime:
         if self._closed:
             return False, "运行时已关闭"
         if self._dsh_bridge is not None and self._dsh_bridge.active:
+            self._ensure_progress_thread()
             return True, f"http://127.0.0.1:{self._dsh_bridge.port}"
         self._dsh_port = int(port if port is not None else self._dsh_port)
         bridge = DshBridge(
             self._dsh_port,
             on_reply=self._on_dsh_reply,
+            on_progress=self._on_dsh_progress,
             status_provider=self._dsh_status,
             on_warmup=self.set_warmup_enabled,
         )
@@ -983,6 +1099,7 @@ class AudioRuntime:
             self.events.emit("log", message)
             return False, message
         self._dsh_bridge = bridge
+        self._ensure_progress_thread()
         self.events.emit(
             "dsh",
             f"DSH 语音桥已启动：{message}",
@@ -992,6 +1109,7 @@ class AudioRuntime:
         return True, message
 
     def stop_dsh_bridge(self) -> None:
+        self._stop_progress_thread()
         bridge, self._dsh_bridge = self._dsh_bridge, None
         if bridge is None:
             return

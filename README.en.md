@@ -75,6 +75,11 @@ the eyes send images; the cerebellum handles text.
   working, a new voice command cancels the current turn and sends a new prompt.
 - The final DSH reply is returned to sky-dive-dsh for TTS. A reply from a turn
   that existed before a new voice command is suppressed.
+- Progress narration for long tasks: an agent can send short progress lines to
+  the local `POST /progress` endpoint; the backend speaks them on a
+  low-priority queue. If DSH waits more than about 20 seconds with no progress,
+  it automatically adds “still working” so the stream does not go silent. A
+  final reply cancels queued progress.
 - On startup the plugin checks `/status` for listening, microphone input,
   cerebellum, and TTS health. During operation, if microphone input blocks stop
   progressing while the backend keeps reconnecting its input stream, the host

@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-26
+
+### Added
+
+- Local `POST /progress` voice endpoint. Long-running work can narrate short
+  progress updates without waiting for the final reply.
+- Progress uses a low-priority TTS channel, so start acknowledgements and final
+  replies are not interrupted; a final reply cancels queued old progress.
+- 20-second heartbeat: while DSH is working and no progress has been spoken,
+  the backend adds “还在处理，没卡住，稍等一下。” to keep the stream alive.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added
@@ -136,6 +147,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.1]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.1
 [1.3.0]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.0
 [1.2.2]: https://github.com/hzhfjfj/sky-dive-dsh/releases/tag/v1.2.2
 [1.2.1]: https://github.com/hzhfjfj/sky-dive-dsh/releases/tag/v1.2.1

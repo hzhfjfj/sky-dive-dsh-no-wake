@@ -1,4 +1,4 @@
-# Launch kit
+﻿# Launch kit
 
 Ready-to-edit copy for sharing sky-dive-dsh. Use the language and community
 tone that fit each place, and answer comments honestly.
@@ -154,7 +154,7 @@ B站简介建议：
 
 ## Checklist
 
-- [ ] Publish v1.3.0 release and use the latest tag in posts.
+- [ ] Publish v1.3.1 release and use the latest tag in posts.
 - [x] Submit to the DSH Hub catalog: https://github.com/coderPerseus/dsh-hub/issues/128
 - [ ] Pin the release / repository where appropriate.
 - [ ] Post to DSH / Sky Dive community first; answer real questions.
@@ -174,3 +174,4 @@ B站简介建议：
 - Do not promise stars or metrics; ask for use and feedback.
 - Do not position the project as a generic voice assistant or a streaming
   companion. It is a sensory layer for DSH.
+
