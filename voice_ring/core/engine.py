@@ -21,7 +21,6 @@ from ..config import BYTES_PER_MS, SAMPLE_RATE, EngineConfig
 from ..text.pipeline import ChatTextPipeline, ChatTextResult
 from .ring import Chunk, ChunkRing
 from .scheduler import Clock, MonotonicClock, TimerScheduler
-from .text_ring import TextRing
 
 
 @dataclass
@@ -65,10 +64,6 @@ class VoiceEngine:
             max_chunks=self.config.ring_max_chunks,
             max_audio_bytes=self.config.ring_max_audio_ms * BYTES_PER_MS,
         )
-        # Final ASR text is kept separately from the audio ring; each entry has
-        # its audio-segment start/end time so it can be consumed or stitched by
-        # time. The ring is cleared with the audio ring at start/stop.
-        self.text_ring = TextRing()
         self.next_seq = 0
         self.read_seq = 0
         self.active_start_seq = -1
@@ -81,7 +76,6 @@ class VoiceEngine:
     def reset(self) -> None:
         """Only lifecycle reset (start/stop) clears the ring and pending result."""
         self.ring.reset()
-        self.text_ring.clear()
         self.next_seq = 0
         self.read_seq = 0
         self.active_start_seq = -1
@@ -119,30 +113,6 @@ class VoiceEngine:
                 self.on_wake()
             except Exception:  # noqa: BLE001
                 pass
-
-    def _remember_asr_text(
-        self,
-        text: str,
-        *,
-        end_time_ms: float,
-        duration_ms: int,
-    ) -> None:
-        chunk = self.text_ring.append(
-            text,
-            end_time_ms=end_time_ms,
-            duration_ms=duration_ms,
-        )
-        if chunk is not None:
-            self._emit(
-                "asr_text",
-                f"ASR 文本入环：{chunk.text}",
-                text=chunk.text,
-                seq=chunk.seq,
-                start_time_ms=chunk.start_time_ms,
-                end_time_ms=chunk.end_time_ms,
-                duration_ms=chunk.duration_ms,
-                ring_chunks=len(self.text_ring),
-            )
 
     def _emit_recognition(
         self,
@@ -227,11 +197,6 @@ class VoiceEngine:
                 f"无唤醒模式：识别当前语音段 seq={chunk.seq}",
             )
             raw = self._recognize_from(self.active_start_seq)
-            self._remember_asr_text(
-                raw,
-                end_time_ms=chunk.end_time_ms,
-                duration_ms=len(pcm) * 1000 // (SAMPLE_RATE * 2),
-            )
             self._evaluate(raw)
             if self.active_start_seq >= 0:
                 self._consume_current()
@@ -239,11 +204,6 @@ class VoiceEngine:
 
         if self.active_start_seq >= 0:
             raw = self._recognize_from(self.active_start_seq)
-            self._remember_asr_text(
-                raw,
-                end_time_ms=chunk.end_time_ms,
-                duration_ms=len(pcm) * 1000 // (SAMPLE_RATE * 2),
-            )
             self._evaluate(raw)
             return
 
@@ -256,11 +216,6 @@ class VoiceEngine:
             if self.pipeline.has_wake_preprocessed(raw):
                 self.read_seq = candidate.seq
                 self.active_start_seq = candidate.seq
-                self._remember_asr_text(
-                    raw,
-                    end_time_ms=chunk.end_time_ms,
-                    duration_ms=len(pcm) * 1000 // (SAMPLE_RATE * 2),
-                )
                 self._note_wake()
                 self._emit(
                     "log",

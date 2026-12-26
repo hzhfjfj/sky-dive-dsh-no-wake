@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.10] - 2026-12-26
+
+### Removed
+
+- Removed the ASR text ring buffer and its per-text timestamp integration,
+  per the changed plan. The long-speech fix now relies only on the 1-second
+  capture blocks and the 2.5-second silence rule; the 30-second hard split
+  remains removed (practical limit 300 seconds).
+
 ## [1.3.9] - 2026-12-26
 
 ### Added
@@ -239,6 +248,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.10]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.10
 [1.3.9]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.9
 [1.3.8]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.8
 [1.3.7]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.7
