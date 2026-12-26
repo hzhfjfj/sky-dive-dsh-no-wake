@@ -111,6 +111,35 @@ def test_bridge_pending_queue_reply_and_cors():
     assert bridge.active is False
 
 
+def test_bridge_listen_toggle_endpoint():
+    calls = []
+
+    def on_listen(enabled):
+        calls.append(enabled)
+        return {"ok": True, "listening": enabled}
+
+    bridge = DshBridge(0, on_listen=on_listen)
+    ok, base = bridge.start()
+    assert ok and bridge.active
+    try:
+        result, _ = post_json(
+            base + "/listen",
+            {"enabled": False},
+            {"Origin": "http://127.0.0.1:53714"},
+        )
+        assert result["ok"] is True
+        assert result["listening"] is False
+        result, _ = post_json(
+            base + "/listen",
+            {"enabled": True},
+            {"Origin": "http://127.0.0.1:53714"},
+        )
+        assert result["listening"] is True
+        assert calls == [False, True]
+    finally:
+        bridge.stop()
+
+
 def test_bridge_warmup_toggle_endpoint():
     calls = []
 

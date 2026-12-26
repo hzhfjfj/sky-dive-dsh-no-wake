@@ -76,17 +76,21 @@ the eyes send images; the cerebellum handles text.
 - The final DSH reply is returned to sky-dive-dsh for TTS. A reply from a turn
   that existed before a new voice command is suppressed.
 - Automatic visual progress for long tasks: after a voice task is sent to DSH,
-  the backend uses the eyes to watch the right-hand non-streaming screen, asks
-  the local vision model which step is visible, and sends only changed progress
-  through `/progress`. It stops when the final reply arrives. It reports progress
-  only and does not read passwords, one-time codes, QR contents, or recovery
-  codes. Enabled by default; set `VOICE_RING_EYE_PROGRESS=0` to disable, and
-  `VOICE_RING_EYE_REGION` to change the watched area.
+  the backend watches the current task window; when the live companion or its
+  teleprompter is in front, it falls back to the DSH window. It asks the local
+  vision model which step is visible, and sends only changed progress through
+  `/progress`. It stops when the final reply arrives. It reports progress only
+  and does not read passwords, one-time codes, QR contents, or recovery codes.
+  Enabled by default; set `VOICE_RING_EYE_PROGRESS=0` to disable, and
+  `VOICE_RING_EYE_REGION=auto|right|left|full` to choose the watched area.
 - Local-cerebellum takeover: say “我要离开了，小脑接管” (or “我离开一下，小脑接管”).
   The small local model invents a topic, speaks it, sends it to the DSH main
   brain for an answer, and continues with a new topic after the answer. Say
   “我回来了” or “小脑退出” to end takeover. During takeover, automatic eye
   progress and ordinary warm-up are paused.
+- Listening switch: the “监听” switch in the status card stops only microphone
+  capture; the backend, DSH connection, TTS and automatic eye progress remain
+  available. Turn it back on to resume listening.
 - On startup the plugin checks `/status` for listening, microphone input,
   cerebellum, and TTS health. During operation, if microphone input blocks stop
   progressing while the backend keeps reconnecting its input stream, the host

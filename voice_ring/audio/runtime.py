@@ -723,6 +723,35 @@ class AudioRuntime:
         """Leave local open-mic Q&A (switch off or a DSH wake command)."""
         self._clear_warmup_qa()
 
+    def set_listening(self, enabled: bool) -> dict:
+        """Start or stop microphone capture without stopping the bridge."""
+        want = bool(enabled)
+        if want:
+            if self.running:
+                return {"ok": True, "listening": True, "message": "正在监听"}
+            try:
+                ok, message = self.start()
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "listening": False, "error": str(exc)}
+            if not ok:
+                return {
+                    "ok": False,
+                    "listening": bool(self.running),
+                    "error": message,
+                }
+            return {"ok": True, "listening": True, "message": message}
+        if not self.running:
+            return {"ok": True, "listening": False, "message": "监听已关闭"}
+        try:
+            self.stop()
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "listening": bool(self.running),
+                "error": str(exc),
+            }
+        return {"ok": True, "listening": bool(self.running), "message": "监听已关闭"}
+
     def set_warmup_enabled(self, enabled: bool) -> dict:
         """Runtime switch used by the UI control endpoint."""
         service = getattr(self, "warmup_service", None)
@@ -1244,6 +1273,7 @@ class AudioRuntime:
             on_progress=self._on_dsh_progress,
             status_provider=self._dsh_status,
             on_warmup=self.set_warmup_enabled,
+            on_listen=self.set_listening,
         )
         ok, message = bridge.start()
         if not ok:

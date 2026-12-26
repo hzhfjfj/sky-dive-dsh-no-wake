@@ -49,7 +49,7 @@ def test_vad_reference_parameters():
     assert cfg.attack_ms == 120
     assert cfg.silence_ms == 2_500
     assert cfg.min_speech_ms == 500
-    assert cfg.max_utter_ms == 8_000
+    assert cfg.max_utter_ms == 30_000
     assert cfg.pre_roll_ms == 200
 
 
@@ -83,18 +83,18 @@ def test_vad_rejects_too_short_speech():
 
 
 def test_vad_max_utterance_is_bounded():
-    pcm = make_pcm([(0.3, 0), (8.6, 1000), (0.7, 0)])
+    pcm = make_pcm([(0.3, 0), (30.6, 1000), (0.7, 0)])
     utterances, _ = collect_vad(pcm)
     assert utterances
     data, duration_ms = utterances[0]
-    assert duration_ms <= 8_000 + 200
-    assert len(data) <= 640 * 410
+    assert duration_ms <= 30_000 + 200
+    assert len(data) <= 640 * 1510
 
 
-def test_microphone_default_block_is_one_second():
+def test_microphone_default_block_matches_vad_frame():
     source = MicrophoneSource(on_block=lambda data: None)
-    assert source.block_ms == 1000
-    assert source.sample_rate * source.block_ms // 1000 == 16_000
+    assert source.block_ms == 20
+    assert source.sample_rate * source.block_ms // 1000 == 320
 
 
 def test_prefilter_thresholds():

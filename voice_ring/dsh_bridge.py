@@ -59,6 +59,7 @@ class DshBridge:
         on_progress: Callable[[str], None] | None = None,
         status_provider: Callable[[], dict] | None = None,
         on_warmup: Callable[[bool], dict] | None = None,
+        on_listen: Callable[[bool], dict] | None = None,
     ) -> None:
         self.host = host
         self._requested_port = int(port)
@@ -67,6 +68,7 @@ class DshBridge:
         self._on_progress = on_progress
         self._status_provider = status_provider
         self._on_warmup = on_warmup
+        self._on_listen = on_listen
         self._lock = threading.RLock()
         self._lines: list[dict] = []
         self._last = 0
@@ -221,6 +223,33 @@ class DshBridge:
                     result = bridge.set_warmup_enabled(payload["enabled"])
                     self._json(200 if result.get("ok") else 503, result)
                     return
+                if parsed.path == "/listen":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                    except ValueError:
+                        length = 0
+                    if length <= 0 or length > MAX_CLIENT_EVENT_BYTES:
+                        self._json(
+                            413, {"ok": False, "error": "body too large or missing"}
+                        )
+                        return
+                    try:
+                        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except Exception as exc:  # noqa: BLE001
+                        self._json(400, {"ok": False, "error": f"invalid JSON: {exc}"})
+                        return
+                    if (
+                        not isinstance(payload, dict)
+                        or not isinstance(payload.get("enabled"), bool)
+                    ):
+                        self._json(
+                            400,
+                            {"ok": False, "error": "enabled must be true or false"},
+                        )
+                        return
+                    result = bridge.set_listening(payload["enabled"])
+                    self._json(200 if result.get("ok") else 503, result)
+                    return
                 if parsed.path == "/progress":
                     try:
                         length = int(self.headers.get("Content-Length", "0"))
@@ -359,6 +388,17 @@ class DshBridge:
         if isinstance(result, dict):
             return result
         return {"ok": True, "enabled": bool(enabled)}
+
+    def set_listening(self, enabled: bool) -> dict:
+        if self._on_listen is None:
+            return {"ok": False, "error": "监听控制未接入"}
+        try:
+            result = self._on_listen(bool(enabled))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        if isinstance(result, dict):
+            return result
+        return {"ok": True, "listening": bool(enabled)}
 
     def note_reply(self, text: str = "") -> None:
         with self._lock:

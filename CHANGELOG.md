@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.8] - 2026-12-26
+
+### Changed
+
+- Microphone capture now delivers 20 ms PCM blocks instead of 1-second
+  blocks. This matches the VAD frame size, so end-of-utterance detection and
+  response latency are no longer rounded up to one-second boundaries.
+- VAD maximum utterance length increased from 8 seconds to 30 seconds. Long
+  sentences are no longer forced into separate 8-second segments mid-speech;
+  the ASR's own 8-second splitter still handles long audio.
+
+## [1.3.7] - 2026-12-26
+
+### Added
+
+- Listening switch in the Voice Ring status card. Turning it off stops only
+  microphone capture; the HTTP bridge, DSH connection, TTS and progress remain
+  available. Turning it on resumes listening.
+- `POST /listen {"enabled": true|false}` for the same control.
+
+## [1.3.6] - 2026-12-26
+
+### Fixed
+
+- Eye progress now follows the current task window instead of always
+  capturing the right half of the screen. If the foreground window is the
+  live companion or its teleprompter, it falls back to the DSH window. This
+  fixes the case where the live panel occupied the right half and the eye had
+  nothing relevant to narrate.
+
 ## [1.3.5] - 2026-12-26
 
 ### Fixed
@@ -192,6 +222,9 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.8]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.8
+[1.3.7]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.7
+[1.3.6]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.6
 [1.3.5]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.5
 [1.3.4]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.4
 [1.3.3]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.3

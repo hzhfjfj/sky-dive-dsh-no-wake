@@ -26,7 +26,7 @@ from vision_eye.providers import OllamaVision
 LOGGER = logging.getLogger("voice_ring.progress_eye")
 DEFAULT_MODEL = "qwen3.5:4b"
 DEFAULT_HOST = "http://127.0.0.1:11434"
-DEFAULT_REGION = "right"
+DEFAULT_REGION = "auto"
 DEFAULT_INTERVAL_S = 4.0
 
 _SYSTEM_PROMPT = (
@@ -78,20 +78,70 @@ def _screen_signature(image: Image.Image) -> str:
     return hashlib.sha1(thumb.tobytes()).hexdigest()
 
 
-def capture_right_side(region: str | None = None) -> Image.Image:
-    """Capture the configured review area; defaults to the right half."""
-    image = capture_screen().convert("RGB")
-    width, height = image.size
+def _is_live_overlay(title: str) -> bool:
+    value = (title or "").strip().lower()
+    return any(
+        marker in value
+        for marker in (
+            "直播伴侣",
+            "提词器",
+            "program manager",
+            "microsoft text input application",
+        )
+    )
+
+
+def _capture_task_window() -> Image.Image | None:
+    """Capture the foreground task window, ignoring live-stream overlays.
+
+    The screen layout changes between streams. The live companion may be on
+    the right, the DSH window on the left, or the browser in front. We follow
+    the foreground task window; if a live/teleprompter overlay is in front, we
+    fall back to the DSH window so its progress remains visible.
+    """
+    try:
+        import win32gui
+
+        from vision_eye.capture import _capture_handle, list_windows
+    except Exception:  # noqa: BLE001
+        return None
+    windows = list_windows()
+    by_handle = {window.hwnd: window for window in windows}
+    foreground = win32gui.GetForegroundWindow()
+    foreground_title = win32gui.GetWindowText(foreground) or ""
+    if foreground in by_handle and not _is_live_overlay(foreground_title):
+        image = _capture_handle(foreground)
+        if image is not None:
+            return image
+    # DSH is the fallback whenever the screen is dominated by the live
+    # companion or its teleprompter.
+    for window in windows:
+        if "deepseek harness" in window.title.lower():
+            image = _capture_handle(window.hwnd)
+            if image is not None:
+                return image
+    return None
+
+
+def capture_task_area(region: str | None = None) -> Image.Image:
+    """Capture the visible task area; auto follows the task window."""
     selected = (region or os.environ.get("VOICE_RING_EYE_REGION") or DEFAULT_REGION)
     selected = selected.strip().lower()
-    if selected in {"right", "right-half"}:
-        image = image.crop((width // 2, 0, width, height))
-    elif selected == "left":
-        image = image.crop((0, 0, width // 2, height))
-    elif selected in {"full", "none"}:
-        pass
-    else:
-        image = apply_crop(image, parse_crop(selected))
+    image = None
+    if selected in {"auto", "task", "window"}:
+        image = _capture_task_window()
+    if image is None:
+        image = capture_screen().convert("RGB")
+        width, height = image.size
+        if selected in {"right", "right-half"}:
+            image = image.crop((width // 2, 0, width, height))
+        elif selected == "left":
+            image = image.crop((0, 0, width // 2, height))
+        elif selected in {"full", "none"} or selected in {"auto", "task", "window"}:
+            pass
+        else:
+            image = apply_crop(image, parse_crop(selected))
+    image = image.convert("RGB")
     if image.width > 800:
         height = max(1, round(image.height * 800 / image.width))
         image = image.resize((800, height), Image.Resampling.LANCZOS)
@@ -136,7 +186,7 @@ class EyeProgressMonitor:
         self._should_run = should_run
         self._get_task = get_task
         self._interval_s = max(0.05, float(interval_s))
-        self._capture = capture_fn or capture_right_side
+        self._capture = capture_fn or capture_task_area
         self._analyze_fn = analyze_fn
         self._on_error = on_error
         self._stop = threading.Event()

@@ -40,7 +40,7 @@ VAD_FRAME_MS = 20
 VAD_ATTACK_MS = 120
 VAD_SILENCE_MS = 2_500
 VAD_MIN_SPEECH_MS = 500
-VAD_MAX_UTTER_MS = 8_000
+VAD_MAX_UTTER_MS = 30_000
 VAD_PRE_ROLL_MS = 200
 VAD_NOISE_MARGIN_DB = 8.0
 
@@ -50,7 +50,7 @@ MIN_PEAK_RATIO = 0.04
 # Applied before VAD/ASR because the AI Wireless Microphone input is quiet in
 # practice. Keeps the documented -42 dB gate from discarding usable speech.
 INPUT_GAIN = 2.0
-MIC_BLOCK_MS = 1000
+MIC_BLOCK_MS = 20
 
 # Long-audio splitting
 MAX_ASR_CHUNK_MS = 8_000

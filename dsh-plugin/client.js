@@ -431,6 +431,24 @@ window.__ModuleLoader__.load({
       return payload
     }
 
+    async function setListeningEnabled(enabled) {
+      const response = await fetch(`${ENDPOINT}/listen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      })
+      let payload = {}
+      try {
+        payload = await response.json()
+      } catch {
+        payload = {}
+      }
+      if (!response.ok || payload?.ok === false) {
+        throw new Error(payload?.error || `HTTP ${response.status}`)
+      }
+      return payload
+    }
+
     /**
      * Local diagnostics only: no voice text leaves the machine. The bridge may
      * be an older build without this endpoint, so failures are ignored.
@@ -766,6 +784,8 @@ window.__ModuleLoader__.load({
       const [position, setPosition] = React.useState(() => loadStatusPosition())
       const [warmupPending, setWarmupPending] = React.useState(false)
       const [warmupError, setWarmupError] = React.useState('')
+      const [listeningPending, setListeningPending] = React.useState(false)
+      const [listeningError, setListeningError] = React.useState('')
       const rootRef = React.useRef(null)
       const dragRef = React.useRef(null)
 
@@ -923,6 +943,7 @@ window.__ModuleLoader__.load({
         s.ttsVoice ? ` · ${s.ttsVoice}` : ''
       }`
       const ttsDetailLabel = !s.statusChecked ? '检查中' : ttsDetail
+      const listeningOn = Boolean(s.bridgeOnline && s.listening)
       const warmup = s.warmup
       const warmupOn = Boolean(warmup && warmup.enabled !== false)
       const warmupLabel = !warmup
@@ -1001,6 +1022,25 @@ window.__ModuleLoader__.load({
         s.lastError ||
         s.bridgeError ||
         (s.ttsEnabled && s.ttsError ? s.ttsError : '')
+
+      const toggleListening = async (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!s.bridgeOnline || listeningPending) return
+        setListeningPending(true)
+        setListeningError('')
+        try {
+          const result = await setListeningEnabled(!listeningOn)
+          updateStatus({
+            listening: Boolean(result?.listening),
+            bridgeError: '',
+          })
+        } catch (error) {
+          setListeningError(String(error?.message || error))
+        } finally {
+          setListeningPending(false)
+        }
+      }
 
       const toggleWarmup = async (event) => {
         event.preventDefault()
@@ -1088,6 +1128,73 @@ window.__ModuleLoader__.load({
                 'span',
                 { style: STATUS_STYLES.badge },
                 s.cerebellum.ready ? '小脑就绪' : '小脑预热',
+              )
+            : null,
+        ),
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderTop: `1px solid ${STATUS_COLORS.border}`,
+              color: STATUS_COLORS.text,
+              fontSize: 12,
+            },
+          },
+          h('span', { style: { fontWeight: 600 } }, '监听'),
+          h(
+            'button',
+            {
+              type: 'button',
+              role: 'switch',
+              'aria-checked': listeningOn,
+              'aria-label': '监听开关',
+              title: listeningOn
+                ? '正在监听，点击关闭'
+                : '监听已关闭，点击开启',
+              disabled: listeningPending || !s.bridgeOnline,
+              onClick: toggleListening,
+              style: {
+                position: 'relative',
+                boxSizing: 'border-box',
+                width: 38,
+                height: 20,
+                borderRadius: 999,
+                border: `1px solid ${STATUS_COLORS.border}`,
+                background: listeningOn
+                  ? STATUS_COLORS.ok
+                  : 'rgba(127, 127, 127, 0.25)',
+                padding: 0,
+                cursor: listeningPending ? 'wait' : 'pointer',
+                opacity: listeningPending || !s.bridgeOnline ? 0.6 : 1,
+                transition: 'background 120ms ease',
+              },
+            },
+            h('span', {
+              'aria-hidden': true,
+              style: {
+                position: 'absolute',
+                boxSizing: 'border-box',
+                top: 2,
+                left: listeningOn ? 20 : 2,
+                width: 14,
+                height: 14,
+                borderRadius: '50%',
+                background: '#fff',
+                transition: 'left 120ms ease',
+              },
+            }),
+          ),
+          h('span', { style: { fontWeight: 600 } }, listeningOn ? '开' : '关'),
+          listeningPending ? h('span', null, '切换中…') : null,
+          listeningError
+            ? h(
+                'span',
+                { style: { color: STATUS_COLORS.bad } },
+                shortText(listeningError, 60),
               )
             : null,
         ),
