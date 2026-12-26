@@ -601,3 +601,27 @@ def test_router_speak_and_wait_waits_for_edge_playback():
         release.set()
         router.close()
 
+
+def test_edge_tts_synthesis_and_playback_use_dedicated_threads():
+    fetched: list[str] = []
+    played: list[str] = []
+    done = threading.Event()
+
+    def fetch(text, voice, rate, cancelled):
+        fetched.append(threading.current_thread().name)
+        return np.array([0.1], dtype=np.float32), 24000
+
+    def play(audio, sample_rate, cancelled):
+        played.append(threading.current_thread().name)
+        done.set()
+
+    tts = EdgeNeuralTts(TtsSettings(), fetch_audio=fetch, play_audio=play)
+    try:
+        tts.speak("请测试独立线程")
+        assert done.wait(2.0)
+        assert fetched and played
+        assert fetched[0] != played[0]
+        assert tts._thread is not tts._player_thread
+    finally:
+        tts.close()
+

@@ -374,6 +374,9 @@ class EdgeNeuralTts:
         self._cv = threading.Condition()
         self._pending: deque[str] = deque()
         self._prefetch: dict | None = None
+        # Ready audio waits here until the dedicated playback worker plays it.
+        # Synthesis and playback therefore never share a thread.
+        self._play_pending: deque[dict] = deque()
         self._active = 0
         self._playback_log: deque[dict] = deque(maxlen=50)
         self._generation = 0
@@ -386,7 +389,11 @@ class EdgeNeuralTts:
         self._thread = threading.Thread(
             target=self._worker, name="voice-ring-tts-edge", daemon=True
         )
+        self._player_thread = threading.Thread(
+            target=self._player, name="voice-ring-tts-play", daemon=True
+        )
         self._thread.start()
+        self._player_thread.start()
 
     @property
     def settings(self) -> TtsSettings:
@@ -426,6 +433,7 @@ class EdgeNeuralTts:
                 self._generation += 1
                 self._pending.clear()
                 self._prefetch = None
+                self._drop_prepared_locked()
             self._cv.notify_all()
 
     def speak(self, text: str) -> None:
@@ -443,6 +451,7 @@ class EdgeNeuralTts:
                 return
             self._pending = deque(segments)
             self._prefetch = None
+            self._drop_prepared_locked()
             self._generation += 1
             self._cv.notify_all()
 
@@ -451,10 +460,31 @@ class EdgeNeuralTts:
         with self._cv:
             return self._generation
 
+    def _drop_prepared_locked(self) -> None:
+        if self._play_pending:
+            self._active = max(0, self._active - len(self._play_pending))
+            self._play_pending.clear()
+
+    def _mark_finished_if_idle_locked(self, generation: int) -> None:
+        if (
+            self._active <= 0
+            and not self._pending
+            and self._prefetch is None
+            and not self._play_pending
+        ):
+            if generation > self._finished_generation:
+                self._finished_generation = generation
+            self._cv.notify_all()
+
     def has_work(self) -> bool:
         """True while any segment is queued, synthesizing, or playing."""
         with self._cv:
-            return bool(self._active or self._pending or self._prefetch is not None)
+            return bool(
+                self._active
+                or self._pending
+                or self._prefetch is not None
+                or self._play_pending
+            )
 
     def replace_pending(self, texts) -> bool:
         """Replace queued speech without interrupting the current segment.
@@ -469,6 +499,7 @@ class EdgeNeuralTts:
         with self._cv:
             if self._closed or not self._enabled:
                 return False
+            self._drop_prepared_locked()
             if self._active or self._pending or self._prefetch is not None:
                 self._pending = deque(segments)
                 self._prefetch = None
@@ -533,6 +564,7 @@ class EdgeNeuralTts:
                 return False
             self._pending = deque([value])
             self._prefetch = None
+            self._drop_prepared_locked()
             self._generation += 1
             generation = self._generation
             self._cv.notify_all()
@@ -652,6 +684,7 @@ class EdgeNeuralTts:
         with self._cv:
             self._pending.clear()
             self._prefetch = None
+            self._drop_prepared_locked()
             self._generation += 1
             self._cv.notify_all()
 
@@ -661,6 +694,7 @@ class EdgeNeuralTts:
             if not self._enabled:
                 self._pending.clear()
                 self._prefetch = None
+                self._drop_prepared_locked()
                 self._generation += 1
             self._cv.notify_all()
 
@@ -688,6 +722,7 @@ class EdgeNeuralTts:
             return False
 
     def _worker(self) -> None:
+        """Synthesis worker: fetch audio and put it on the playback queue."""
         while True:
             with self._cv:
                 while not self._pending and not self._closed:
@@ -702,9 +737,8 @@ class EdgeNeuralTts:
                 continue
             with self._cv:
                 self._active += 1
+            enqueued = False
             try:
-                if not self._wait_for_turn(generation):
-                    continue
                 with self._cv:
                     prefetched = self._prefetch
                     if (
@@ -734,11 +768,64 @@ class EdgeNeuralTts:
                     continue
                 if audio is None or len(audio) == 0:
                     raise RuntimeError("没有返回音频")
-                if not self._wait_for_turn(generation):
-                    continue
                 next_text = self._next_prefetch_text(generation)
                 if next_text:
                     self._start_prefetch(next_text, generation)
+                with self._cv:
+                    self._play_pending.append(
+                        {
+                            "text": text,
+                            "audio": audio,
+                            "sample_rate": sample_rate,
+                            "generation": generation,
+                            "settings": settings,
+                        }
+                    )
+                    self._cv.notify_all()
+                enqueued = True
+            except Exception as exc:  # noqa: BLE001
+                if self._cancelled(generation):
+                    continue
+                label = "本地 VITS" if settings.provider == "local" else "Edge 神经语音"
+                self._status(f"{label}失败，切换本机语音：{exc}")
+                fallback_text = text
+                if self._fallback_getter is not None:
+                    with self._cv:
+                        if generation != self._generation:
+                            continue
+                        remaining = list(self._pending)
+                        self._pending.clear()
+                        self._prefetch = None
+                        self._drop_prepared_locked()
+                    if remaining:
+                        # Use one provider for the rest of this utterance.
+                        fallback_text = " ".join([text, *remaining])
+                self._fallback(fallback_text)
+            finally:
+                with self._cv:
+                    if not enqueued:
+                        if self._active > 0:
+                            self._active -= 1
+                        self._mark_finished_if_idle_locked(generation)
+                    self._cv.notify_all()
+
+    def _player(self) -> None:
+        """Playback worker: only the playback queue runs on this thread."""
+        while True:
+            with self._cv:
+                while not self._play_pending and not self._closed:
+                    self._cv.wait()
+                if self._closed:
+                    return
+                item = self._play_pending.popleft()
+            text = item["text"]
+            generation = item["generation"]
+            settings = item["settings"]
+            try:
+                if self._cancelled(generation):
+                    continue
+                if not self._wait_for_turn(generation):
+                    continue
                 if self._before_play is not None:
                     try:
                         self._before_play()
@@ -753,8 +840,8 @@ class EdgeNeuralTts:
                     self._started.append(text)
                     self._playback_log.append(record)
                 self._play_audio(
-                    audio,
-                    sample_rate,
+                    item["audio"],
+                    item["sample_rate"],
                     lambda g=generation: self._cancelled(g),
                 )
                 completed = not self._cancelled(generation)
@@ -767,27 +854,13 @@ class EdgeNeuralTts:
                 if self._cancelled(generation):
                     continue
                 label = "本地 VITS" if settings.provider == "local" else "Edge 神经语音"
-                self._status(f"{label}失败，切换本机语音：{exc}")
-                fallback_text = text
-                if self._fallback_getter is not None:
-                    with self._cv:
-                        if generation != self._generation:
-                            continue
-                        remaining = list(self._pending)
-                        self._pending.clear()
-                        self._prefetch = None
-                    if remaining:
-                        # Use one provider for the rest of this utterance.  The
-                        # old per-segment fallback could start SAPI while the
-                        # Edge worker had already moved on to the next segment.
-                        fallback_text = " ".join([text, *remaining])
-                self._fallback(fallback_text)
+                self._status(f"{label}播放失败，切换本机语音：{exc}")
+                self._fallback(text)
             finally:
                 with self._cv:
                     if self._active > 0:
                         self._active -= 1
-                    if not self._pending and generation > self._finished_generation:
-                        self._finished_generation = generation
+                    self._mark_finished_if_idle_locked(generation)
                     self._cv.notify_all()
 
     def _default_fetch_audio(
@@ -868,7 +941,7 @@ class EdgeNeuralTts:
         if not self._drain_after_play:
             return
         with self._cv:
-            more_segments = bool(self._pending)
+            more_segments = bool(self._pending or self._play_pending)
         if more_segments:
             # The next queued segment (or its prefetched audio) follows
             # immediately; do not add an artificial pause between sentences.
@@ -890,6 +963,8 @@ class EdgeNeuralTts:
             self._cv.notify_all()
         if self._thread.is_alive():
             self._thread.join(timeout=2.0)
+        if self._player_thread.is_alive():
+            self._player_thread.join(timeout=2.0)
 
 
 class TtsRouter:

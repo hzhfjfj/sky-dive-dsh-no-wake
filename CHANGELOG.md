@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.12] - 2026-12-26
+
+### Changed
+
+- Split Edge TTS synthesis and playback into two dedicated workers:
+  `EdgeNeuralTts` now synthesizes on its own thread and enqueues ready audio,
+  while a separate playback thread (`voice-ring-tts-play`) drains the playback
+  queue. Synthesis can therefore continue while playback runs, and no stage
+  shares a thread with the recognition worker or DSH send worker.
+
 ## [1.3.11] - 2026-12-26
 
 ### Fixed
@@ -257,6 +267,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.12]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.12
 [1.3.11]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.11
 [1.3.10]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.10
 [1.3.9]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.9
