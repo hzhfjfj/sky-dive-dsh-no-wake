@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.3] - 2026-12-26
+
+### Fixed
+
+- New eye-progress lines no longer interrupt the progress line currently
+  playing. The current sentence finishes, while older unplayed progress lines
+  are replaced by the newest one.
+- Viewer welcome phrases now pause warmup/progress playback through the
+  playback gate and resume it afterwards, instead of cancelling the progress
+  line mid-sentence.
+
 ## [1.3.2] - 2026-12-26
 
 ### Changed
@@ -161,6 +172,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.3]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.3
 [1.3.2]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.2
 [1.3.1]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.1
 [1.3.0]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.0

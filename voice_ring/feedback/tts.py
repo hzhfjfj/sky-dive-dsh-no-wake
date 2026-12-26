@@ -456,6 +456,36 @@ class EdgeNeuralTts:
         with self._cv:
             return bool(self._active or self._pending or self._prefetch is not None)
 
+    def replace_pending(self, texts) -> bool:
+        """Replace queued speech without interrupting the current segment.
+
+        Progress updates use this instead of :meth:`speak_sequence`: the line
+        already being spoken finishes, while any older unplayed progress lines
+        are replaced by the newest one.
+        """
+        segments = [str(item).strip() for item in texts if str(item).strip()]
+        if not segments:
+            return False
+        with self._cv:
+            if self._closed or not self._enabled:
+                return False
+            if self._active or self._pending or self._prefetch is not None:
+                self._pending = deque(segments)
+                self._prefetch = None
+                current_generation = self._generation
+                needs_prefetch = self._active > 0 and bool(self._pending)
+                next_text = self._pending[0] if needs_prefetch else None
+            else:
+                self._pending = deque(segments)
+                self._prefetch = None
+                self._generation += 1
+                current_generation = self._generation
+                next_text = None
+            self._cv.notify_all()
+        if next_text:
+            self._start_prefetch(next_text, current_generation)
+        return True
+
     def append_sequence(self, texts, *, generation: int | None = None) -> bool:
         """Append more speech without interrupting the current segment.
 
@@ -923,6 +953,9 @@ class TtsRouter:
             local_fetch_audio=local_fetch_audio,
             play_audio=edge_play_audio,
             drain_after_play=False,
+            # A welcome phrase pauses progress and resumes it instead of
+            # cutting the sentence off mid-way.
+            pause_gate=self._gate,
         )
         self._welcome_queue: queue.Queue[str | None] = queue.Queue()
         self._welcome_pending = 0
@@ -1022,7 +1055,8 @@ class TtsRouter:
             if not enabled or provider == "sapi":
                 return False
             self._welcome_pending += 1
-        self._warmup_edge.interrupt()
+        # Keep the current progress line; the gate pauses it while the welcome
+        # plays and lets it resume afterwards.
         self._sapi.purge()
         self._welcome_queue.put(value)
         return True
@@ -1071,10 +1105,26 @@ class TtsRouter:
         """Speak a short lowest-priority progress update.
 
         Progress shares the warm-up channel: it never interrupts a pre-ack or a
-        final reply, and a final reply cancels any queued progress. If higher
-        priority speech is active, this returns False and the runtime retries.
+        final reply, and a final reply cancels any queued progress. A new
+        progress line waits for the current one to finish and replaces older
+        unplayed progress lines, so the eye does not cut itself off. If
+        higher-priority speech is active, this returns False and the runtime
+        retries.
         """
-        return self.speak_warmup(text)
+        value = (text or "").strip()
+        if not value:
+            return False
+        with self._lock:
+            enabled = self._enabled
+            provider = self._provider
+        if not enabled or provider == "sapi":
+            return False
+        if self.priority_busy():
+            return False
+        segments = split_tts_segments(value)
+        if not segments:
+            return False
+        return self._warmup_edge.replace_pending(segments)
 
     def speak_warmup(self, text: str) -> bool:
         """Queue a lowest-priority warm-up filler line.

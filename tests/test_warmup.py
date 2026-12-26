@@ -539,6 +539,32 @@ def test_generate_warmup_reply_answers_host_line():
     assert result.text == "对，很多重复工作可以交给AI，能省下时间做更要紧的事。"
 
 
+def test_tts_progress_replaces_queue_without_interrupting_current():
+    calls = []
+
+    class FakeWarmup:
+        def replace_pending(self, segments):
+            calls.append(("replace", list(segments)))
+            return True
+
+        def speak_sequence(self, segments):
+            calls.append(("interrupt", list(segments)))
+
+        def speak_warmup(self, text):
+            calls.append(("warmup", [text]))
+            return True
+
+    router = object.__new__(TtsRouter)
+    router._enabled = True
+    router._provider = "edge"
+    router._lock = threading.RLock()
+    router._warmup_edge = FakeWarmup()
+    router.priority_busy = lambda: False
+
+    assert router.speak_progress("新的进度") is True
+    assert calls == [("replace", ["新的进度"])]
+
+
 def test_tts_router_priority_busy_blocks_warmup():
     started = threading.Event()
     release = threading.Event()
