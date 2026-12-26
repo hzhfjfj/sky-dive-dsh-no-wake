@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.9] - 2026-12-26
+
+### Added
+
+- Bounded ASR text ring buffer in the voice engine. Each text entry carries
+  its ring sequence, audio start time, audio end time, and duration; the ring
+  keeps the most recent 64 entries / 8000 characters. Text entries are written
+  for the no-wake segment path and wake-anchored candidate path.
+
+### Changed
+
+- Microphone capture is back to 1-second PCM blocks, as requested for the
+  host's capture plan.
+- The VAD hard split at 30 seconds is removed for practical long speech:
+  the segment limit is extended to 300 seconds, so speech beyond 30 seconds
+  is ended by the 2.5-second silence rule rather than being cut mid-sentence.
+
 ## [1.3.8] - 2026-12-26
 
 ### Changed
@@ -222,6 +239,7 @@ All notable changes to this project are documented here. Versions follow
 - DSH plugin bridge and pre-action acknowledgement queue.
 - Windows setup and model documentation.
 
+[1.3.9]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.9
 [1.3.8]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.8
 [1.3.7]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.7
 [1.3.6]: https://github.com/hzhfjfj/sky-dive-dsh-no-wake/releases/tag/v1.3.6

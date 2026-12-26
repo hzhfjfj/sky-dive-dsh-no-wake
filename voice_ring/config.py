@@ -19,6 +19,8 @@ WAKE_WORD = "小D"
 # Recognition core
 RING_MAX_CHUNKS = 64
 RING_MAX_AUDIO_MS = 512_000
+TEXT_RING_MAX_CHUNKS = 64
+TEXT_RING_MAX_CHARS = 8_000
 DEDUPE_MS = 300
 VALIDITY_MS = 12_000
 
@@ -40,7 +42,7 @@ VAD_FRAME_MS = 20
 VAD_ATTACK_MS = 120
 VAD_SILENCE_MS = 2_500
 VAD_MIN_SPEECH_MS = 500
-VAD_MAX_UTTER_MS = 30_000
+VAD_MAX_UTTER_MS = 300_000
 VAD_PRE_ROLL_MS = 200
 VAD_NOISE_MARGIN_DB = 8.0
 
@@ -50,7 +52,7 @@ MIN_PEAK_RATIO = 0.04
 # Applied before VAD/ASR because the AI Wireless Microphone input is quiet in
 # practice. Keeps the documented -42 dB gate from discarding usable speech.
 INPUT_GAIN = 2.0
-MIC_BLOCK_MS = 20
+MIC_BLOCK_MS = 1000
 
 # Long-audio splitting
 MAX_ASR_CHUNK_MS = 8_000
