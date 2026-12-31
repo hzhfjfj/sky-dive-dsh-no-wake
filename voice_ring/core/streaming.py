@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-def merge_stream_text(previous: str, new: str) -> str:
+def merge_stream_text(previous: str, new: str, *, dedupe: bool = True) -> str:
     """Merge an overlapping ASR slice into the accumulated transcript.
 
     Consecutive streaming slices overlap in audio, so their text often shares
@@ -17,6 +17,8 @@ def merge_stream_text(previous: str, new: str) -> str:
         return part
     if not part:
         return old
+    if not dedupe:
+        return old + part
     max_overlap = min(len(old), len(part), 48)
     for size in range(max_overlap, 0, -1):
         if old.endswith(part[:size]):

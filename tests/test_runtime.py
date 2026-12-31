@@ -37,9 +37,11 @@ class FakeSpeechDetector:
 class FakeAsr:
     def __init__(self) -> None:
         self.calls = 0
+        self.lengths: list[int] = []
 
     def transcribe(self, pcm):
         self.calls += 1
+        self.lengths.append(len(pcm))
         return "小D你好"
 
 
@@ -260,7 +262,7 @@ def test_runtime_streaming_asr_recognizes_while_speech_is_active():
         conversation=FakeConversation(),
         library=None,
         speech_detector=FakeSpeechDetector(),
-        source=FakeSource(make_pcm(4.0)),
+        source=FakeSource(make_pcm(10.0)),
         clock=MonotonicClock(),
     )
     runtime.source.on_block = runtime._on_block
@@ -271,5 +273,8 @@ def test_runtime_streaming_asr_recognizes_while_speech_is_active():
         assert wait_until(
             lambda: bool(events.of_kind("stream_final")), timeout=6.0
         )
+        # The final tail must be only the unprocessed remainder, not the whole
+        # utterance again. Summed ASR input must not exceed the source audio.
+        assert sum(asr.lengths) <= len(make_pcm(10.0))
     finally:
         runtime.close()

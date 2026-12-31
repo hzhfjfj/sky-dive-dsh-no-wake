@@ -26,6 +26,7 @@ SVSF_ASYNC = 1
 SVSF_PURGE_BEFORE_SPEAK = 2
 
 DEFAULT_EDGE_VOICE = "zh-CN-XiaoxiaoNeural"
+PROMPT_EDGE_VOICE = "zh-CN-YunxiNeural"
 EDGE_VOICES: tuple[tuple[str, str], ...] = (
     ("zh-CN-XiaoxiaoNeural", "晓晓 · 女声 · 自然（推荐）"),
     ("zh-CN-XiaoyiNeural", "晓伊 · 女声 · 活泼"),
@@ -360,6 +361,7 @@ class EdgeNeuralTts:
         pause_gate: PlaybackGate | None = None,
         drain_after_play: bool = True,
         before_play: Callable[[], None] | None = None,
+        on_progress: Callable[[str, float], None] | None = None,
     ) -> None:
         self._settings = normalize_tts_settings(settings or TtsSettings())
         self.on_status = on_status
@@ -371,6 +373,8 @@ class EdgeNeuralTts:
         self._pause_gate = pause_gate
         self._drain_after_play = bool(drain_after_play)
         self._before_play = before_play
+        self._on_progress = on_progress
+        self._progress_text = ""
         self._cv = threading.Condition()
         self._pending: deque[str] = deque()
         self._prefetch: dict | None = None
@@ -839,11 +843,15 @@ class EdgeNeuralTts:
                 with self._cv:
                     self._started.append(text)
                     self._playback_log.append(record)
-                self._play_audio(
-                    item["audio"],
-                    item["sample_rate"],
-                    lambda g=generation: self._cancelled(g),
-                )
+                self._progress_text = text
+                try:
+                    self._play_audio(
+                        item["audio"],
+                        item["sample_rate"],
+                        lambda g=generation: self._cancelled(g),
+                    )
+                finally:
+                    self._progress_text = ""
                 completed = not self._cancelled(generation)
                 with self._cv:
                     record["ended_at"] = time.time()
@@ -929,6 +937,9 @@ class EdgeNeuralTts:
             ).astype(np.float32)
 
         block = max(1, int(output_rate * 0.02))
+        total_samples = max(1, len(audio))
+        last_progress_at = 0.0
+        self._emit_progress(0.0)
         with sd.OutputStream(
             samplerate=output_rate, channels=1, dtype="float32"
         ) as stream:
@@ -938,6 +949,13 @@ class EdgeNeuralTts:
                 if cancelled():
                     return
                 stream.write(audio[start : start + block])
+                now = time.monotonic()
+                if now - last_progress_at >= 0.1:
+                    last_progress_at = now
+                    self._emit_progress(
+                        min(1.0, (start + block) / total_samples)
+                    )
+        self._emit_progress(1.0)
         if not self._drain_after_play:
             return
         with self._cv:
@@ -953,6 +971,17 @@ class EdgeNeuralTts:
             if cancelled():
                 return
             time.sleep(0.02)
+
+    def _emit_progress(self, fraction: float) -> None:
+        if self._on_progress is None:
+            return
+        text = self._progress_text
+        if not text:
+            return
+        try:
+            self._on_progress(text, max(0.0, min(1.0, float(fraction))))
+        except Exception:  # noqa: BLE001 - progress is diagnostic only
+            pass
 
     def close(self) -> None:
         with self._cv:
@@ -990,6 +1019,7 @@ class TtsRouter:
             on_status=self._sapi_status, enabled=enabled
         )
         self._gate = PlaybackGate()
+        self._prompt_gate = PlaybackGate()
         self._edge = EdgeNeuralTts(
             self._settings,
             on_status=self._status,
@@ -1032,6 +1062,27 @@ class TtsRouter:
             # cutting the sentence off mid-way.
             pause_gate=self._gate,
         )
+        # The teleprompter gets its own male voice so its broadcast is clearly
+        # distinct from replies, acknowledgements and welcomes.
+        self._prompt_edge = EdgeNeuralTts(
+            TtsSettings(
+                provider="edge",
+                voice=PROMPT_EDGE_VOICE,
+                rate=self._settings.rate,
+            ),
+            on_status=self._status,
+            enabled=enabled,
+            fallback_getter=None,
+            fetch_audio=edge_fetch_audio,
+            local_fetch_audio=local_fetch_audio,
+            play_audio=edge_play_audio,
+            before_play=self._sapi.purge,
+            on_progress=self._prompt_progress,
+            pause_gate=self._prompt_gate,
+        )
+        self._prompt_progress_callback: Callable[[str, float], None] | None = None
+        self._prompt_deferred_text = ""
+        self._prompt_deferred_thread: threading.Thread | None = None
         self._welcome_queue: queue.Queue[str | None] = queue.Queue()
         self._welcome_pending = 0
         self._welcome_thread = threading.Thread(
@@ -1082,7 +1133,43 @@ class TtsRouter:
                 return None
         return self._sapi
 
+    def _interrupt_prompt(self) -> None:
+        prompt = getattr(self, "_prompt_edge", None)
+        if prompt is not None:
+            prompt.interrupt()
+
+    def _prompt_progress(self, text: str, fraction: float) -> None:
+        callback = getattr(self, "_prompt_progress_callback", None)
+        if callback is not None:
+            callback(text, fraction)
+
+    def set_prompt_progress_callback(
+        self, callback: Callable[[str, float], None] | None
+    ) -> None:
+        with self._lock:
+            self._prompt_progress_callback = callback
+
+    def speak_prompt(self, text: str) -> None:
+        """Read a teleprompter script with the dedicated male voice."""
+        value = (text or "").strip()
+        if not value:
+            return
+        with self._lock:
+            enabled = self._enabled
+        if not enabled:
+            return
+        self._edge.interrupt()
+        self._warmup_edge.interrupt()
+        self._welcome_edge.interrupt()
+        self._sapi.purge()
+        self._prompt_edge.interrupt()
+        self._prompt_edge.speak_sequence(split_tts_segments(value))
+
+    def stop_prompt(self) -> None:
+        self._interrupt_prompt()
+
     def speak(self, text: str) -> None:
+        self._interrupt_prompt()
         self._warmup_edge.interrupt()
         with self._lock:
             provider = self._provider
@@ -1094,13 +1181,8 @@ class TtsRouter:
         else:
             self._edge.speak_sequence(split_tts_segments(text))
 
-    def speak_after_current(self, text: str) -> None:
-        """Queue speech after current playback instead of interrupting it.
-
-        DSH final replies use this so they do not cut off a pre-action
-        acknowledgement that is already playing. A new user voice command still
-        goes through speak(), which intentionally interrupts old playback.
-        """
+    def _speak_after_current_now(self, text: str) -> None:
+        self._interrupt_prompt()
         self._warmup_edge.interrupt()
         with self._lock:
             provider = self._provider
@@ -1112,6 +1194,50 @@ class TtsRouter:
             self._sapi.speak(text)
         else:
             self._edge.append_sequence(split_tts_segments(text))
+
+    def _defer_after_prompt(self, text: str) -> None:
+        with self._lock:
+            self._prompt_deferred_text = str(text or "")
+            thread = getattr(self, "_prompt_deferred_thread", None)
+            if thread is not None and thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._after_prompt_worker,
+                name="voice-ring-tts-after-prompt",
+                daemon=True,
+            )
+            self._prompt_deferred_thread = thread
+            thread.start()
+
+    def _after_prompt_worker(self) -> None:
+        while True:
+            with self._lock:
+                text = self._prompt_deferred_text
+                self._prompt_deferred_text = ""
+            if not text:
+                return
+            prompt = getattr(self, "_prompt_edge", None)
+            while prompt is not None and prompt.has_work():
+                time.sleep(0.1)
+            with self._lock:
+                newer = self._prompt_deferred_text
+                if newer:
+                    text = newer
+                    self._prompt_deferred_text = ""
+            self._speak_after_current_now(text)
+
+    def speak_after_current(self, text: str) -> None:
+        """Queue speech after current playback instead of interrupting it.
+
+        DSH final replies use this so they do not cut off a pre-action
+        acknowledgement or a teleprompter reading. While the teleprompter
+        channel is active the final reply is deferred until it finishes.
+        """
+        prompt = getattr(self, "_prompt_edge", None)
+        if prompt is not None and prompt.has_work():
+            self._defer_after_prompt(text)
+            return
+        self._speak_after_current_now(text)
 
     def speak_welcome(self, text: str) -> bool:
         """Queue a highest-priority welcome interjection.
@@ -1130,8 +1256,8 @@ class TtsRouter:
             if not enabled or provider == "sapi":
                 return False
             self._welcome_pending += 1
-        # Keep the current progress line; the gate pauses it while the welcome
-        # plays and lets it resume afterwards.
+        # Keep the current progress line; the gates pause normal speech and
+        # teleprompter reading while the welcome plays, then resume them.
         self._sapi.purge()
         self._welcome_queue.put(value)
         return True
@@ -1163,6 +1289,7 @@ class TtsRouter:
                     continue
                 audio, sample_rate = prepared
                 self._gate.hold()
+                self._prompt_gate.hold()
                 try:
                     self._welcome_edge.play_prepared_and_wait(
                         text, audio, sample_rate
@@ -1170,6 +1297,7 @@ class TtsRouter:
                 except Exception as exc:  # noqa: BLE001
                     self._status(f"欢迎词播放失败：{exc}")
                 finally:
+                    self._prompt_gate.release()
                     self._gate.release()
             finally:
                 with self._lock:
@@ -1250,6 +1378,7 @@ class TtsRouter:
         self._edge.interrupt()
         self._warmup_edge.interrupt()
         self._welcome_edge.interrupt()
+        self._interrupt_prompt()
         self._sapi.purge()
 
     def warmup_busy(self) -> bool:
@@ -1265,11 +1394,17 @@ class TtsRouter:
     def priority_busy(self) -> bool:
         with self._lock:
             welcome_pending = self._welcome_pending
+        prompt = getattr(self, "_prompt_edge", None)
         return (
             self._edge.has_work()
             or welcome_pending > 0
             or self._gate.is_held()
+            or (prompt is not None and prompt.has_work())
         )
+
+    def prompt_busy(self) -> bool:
+        prompt = getattr(self, "_prompt_edge", None)
+        return bool(prompt is not None and prompt.has_work())
 
     def speak_and_wait_started(self, text: str, *, timeout_s: float = 6.0) -> bool:
         """Speak one utterance and wait until playback has actually started.
@@ -1341,6 +1476,9 @@ class TtsRouter:
         self._edge.set_enabled(self._enabled)
         self._welcome_edge.set_enabled(self._enabled)
         self._warmup_edge.set_enabled(self._enabled)
+        prompt = getattr(self, "_prompt_edge", None)
+        if prompt is not None:
+            prompt.set_enabled(self._enabled)
 
     def update_settings(self, settings: TtsSettings) -> None:
         settings = normalize_tts_settings(settings)
@@ -1352,6 +1490,15 @@ class TtsRouter:
         self._edge.update_settings(settings)
         self._welcome_edge.update_settings(settings)
         self._warmup_edge.update_settings(settings)
+        prompt = getattr(self, "_prompt_edge", None)
+        if prompt is not None:
+            prompt.update_settings(
+                TtsSettings(
+                    provider="edge",
+                    voice=PROMPT_EDGE_VOICE,
+                    rate=settings.rate,
+                )
+            )
         if provider_changed:
             # Edge and local share the interruptible worker.
             self._edge.interrupt()
@@ -1438,6 +1585,18 @@ class TtsRouter:
             pass
         try:
             self._welcome_edge.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            prompt = getattr(self, "_prompt_edge", None)
+            if prompt is not None:
+                prompt.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            prompt_gate = getattr(self, "_prompt_gate", None)
+            if prompt_gate is not None:
+                prompt_gate.close()
         except Exception:  # noqa: BLE001
             pass
         try:

@@ -18,7 +18,7 @@ def test_streaming_merge_removes_overlap():
 
 
 def test_vad_exposes_speech_audio_only_up_to_last_voiced_frame():
-    samples = np.zeros(16_000 * 3, dtype="<i2")
+    samples = np.zeros(16_000 * 5 // 2, dtype="<i2")
     tone = (np.sin(np.arange(16_000) / 16_000 * 2 * np.pi * 800) * 8000).astype(
         "<i2"
     )

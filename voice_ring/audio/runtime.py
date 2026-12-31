@@ -10,6 +10,8 @@ Threading model
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 import threading
 import time
@@ -24,6 +26,8 @@ from ..asr.base import recognize_pcm
 from ..config import EngineConfig
 from ..core.engine import VoiceEngine
 from ..core.streaming import merge_stream_text
+from ..dsh_session_context import load_recent_dsh_messages, load_session_system_text
+from .splitter import split_long_pcm
 from ..dsh_bridge import DshBridge
 from ..cerebellum_takeover import (
     CerebellumTakeover,
@@ -31,9 +35,15 @@ from ..cerebellum_takeover import (
     is_takeover_trigger,
 )
 from ..progress_eye import EyeProgressMonitor, eye_progress_enabled
+from ..prompt_overlay import (
+    SETTINGS_FILENAME,
+    PromptOverlay,
+    load_overlay_enabled,
+    save_overlay_enabled,
+)
 from ..core.scheduler import Clock, MonotonicClock, TimerScheduler
 from ..events import EventBus
-from ..feedback.tts import sanitize_for_tts
+from ..feedback.tts import sanitize_for_tts, split_tts_segments
 from ..text.wake import has_wake
 from ..cerebellum_local import (
     local_cerebellum_enabled,
@@ -43,7 +53,7 @@ from ..cerebellum_local import (
 )
 from .metrics import prefilter_segment
 from .noise_gate import BackgroundLibrary
-from .source import MicrophoneSource
+from .source import MicrophoneSource, list_input_devices
 from .speech import SileroSpeechDetector
 from .vad import EnergyVad, VadConfig
 
@@ -174,7 +184,39 @@ class AudioRuntime:
         self._last_user_command_at: float | None = None
         self._last_voice_command = ""
         self._eye_monitor: EyeProgressMonitor | None = None
+        self._prompt_overlay: PromptOverlay | None = None
+        self._prompt_overlay_enabled = bool(
+            config.PROMPT_OVERLAY and load_overlay_enabled()
+        )
+        self._prompt_lifecycle_active = False
+        self._prompt_request_id = 0
+        self._prompt_task = ""
+        self._prompt_tts_segments: list[str] = []
+        self._prompt_tts_counts: list[int] = []
+        self._prompt_tts_index = 0
+        self._prompt_tts_last_fraction = 1.0
+        self._prompt_tts_current_text = ""
+        self._prompt_tts_active = False
+        self._next_prompt_token = 0
+        self._next_prompt_input = ""
+        self._next_prompt_text = ""
+        self._next_prompt_task = ""
+        self._next_prompt_request_id = 0
+        self._next_prompt_ready = False
+        self._next_prompt_pending = False
+        self._auto_next_timer: threading.Timer | None = None
         self._dialogue: deque[tuple[str, str]] = deque(maxlen=24)
+        self._dsh_dialogue: deque[tuple[str, str]] = deque(
+            maxlen=config.DSH_CONTEXT_MESSAGES
+        )
+        self._dsh_context_lock = threading.Lock()
+        self._dsh_context_ready = threading.Event()
+        self._dsh_context_seeded = False
+        self._dsh_context_seed_started = False
+        self._dsh_context_session_id = ""
+        self._dsh_context_revision = 0
+        self._dsh_persona_session_id = ""
+        self._dsh_persona_is_xuanji = False
         self._dialogue_version = 0
         self._dialogue_lock = threading.RLock()
         self._warmup_question = ""
@@ -195,6 +237,10 @@ class AudioRuntime:
         self._last_dsh_speech = ""
         self._last_dsh_ack = ""
         self._local_cerebellum = local_cerebellum_from_env()
+        if self._local_cerebellum is not None:
+            self._local_cerebellum.set_brain_prompt_settings(
+                lambda: getattr(self.conversation, "settings", None)
+            )
         self._last_live_welcome = ""
         self._last_live_welcome_at = 0.0
         self._takeover: CerebellumTakeover | None = None
@@ -203,6 +249,7 @@ class AudioRuntime:
         self.warmup_flag_path: Path | None = None
         self._input_blocks = 0
         self._input_restarts = 0
+        self._no_data_restarts = 0
         self._last_input_at = 0.0
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
@@ -261,6 +308,9 @@ class AudioRuntime:
         )
         self._stream_assembly_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="voice-ring-stream-assembly"
+        )
+        self._prompt_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="voice-ring-prompt-llm"
         )
         self._noise_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="voice-ring-noise"
@@ -352,7 +402,7 @@ class AudioRuntime:
         self.events.emit("state", listening_prompt, state="listening")
         return True, message
 
-    def stop(self) -> None:
+    def stop(self, *, preserve_dsh: bool = False) -> None:
         if self._closed:
             return
         self._stop_takeover(announce=False)
@@ -366,8 +416,9 @@ class AudioRuntime:
             self._warmup_question = ""
             self._awaiting_warmup_answer = False
             self._warmup_answer_deadline = 0.0
-            self._awaiting_dsh_reply = False
-            self._dsh_reply_deadline = 0.0
+            if not preserve_dsh:
+                self._awaiting_dsh_reply = False
+                self._dsh_reply_deadline = 0.0
             self._progress_pending = ""
             self._progress_last_spoken_at = 0.0
             self._progress_last_event_at = 0.0
@@ -404,6 +455,13 @@ class AudioRuntime:
                 pass
         self.stop()
         self._closed = True
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is not None:
+            try:
+                overlay.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._prompt_overlay = None
         self._stop_audio_watchdog()
         try:
             self._noise_executor.shutdown(wait=False, cancel_futures=True)
@@ -419,6 +477,10 @@ class AudioRuntime:
             pass
         try:
             self._stream_assembly_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._prompt_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
         self._worker.close()
@@ -464,6 +526,20 @@ class AudioRuntime:
             thread.join(timeout=2.0)
         self._watchdog_thread = None
 
+    def _refresh_current_input(self) -> int | None:
+        """Re-enumerate and refresh the original physical microphone only."""
+        current = str(getattr(self.source, "device_label", "") or "").strip()
+        if not current:
+            return None
+        try:
+            devices = list_input_devices()
+        except Exception:  # noqa: BLE001
+            return None
+        for device in devices:
+            if device.name == current:
+                return device.index
+        return None
+
     def _audio_watchdog_loop(self) -> None:
         while not self._watchdog_stop.wait(1.0):
             if self._closed:
@@ -475,11 +551,20 @@ class AudioRuntime:
             age = time.monotonic() - last if last > 0 else 1e9
             if age < self._watchdog_idle_s:
                 continue
+            self._no_data_restarts += 1
+            switched = False
             self.events.emit(
                 "log", f"麦克风输入已 {age:.1f} 秒无数据，重启输入流"
             )
             try:
                 self.source.stop()
+                if self._no_data_restarts >= 2:
+                    candidate = self._refresh_current_input()
+                    if candidate is not None:
+                        self._device = candidate
+                        self.source = self._make_source(candidate)
+                        self._no_data_restarts = 0
+                        switched = True
                 ok, message = self.source.start()
             except Exception as exc:  # noqa: BLE001 - watchdog must survive
                 ok, message = False, str(exc)
@@ -489,7 +574,13 @@ class AudioRuntime:
             if ok:
                 self._input_restarts += 1
                 self._worker.submit(self._reset_audio_after_stall)
-                self.events.emit("log", f"麦克风输入流已重启：{message}")
+                if switched:
+                    self.events.emit(
+                        "log",
+                        f"麦克风持续无数据，刷新原输入设备：{message}",
+                    )
+                else:
+                    self.events.emit("log", f"麦克风输入流已重启：{message}")
             else:
                 self.events.emit("log", f"麦克风输入流重启失败：{message}")
 
@@ -505,6 +596,7 @@ class AudioRuntime:
         with self._state_lock:
             self._input_blocks += 1
             self._last_input_at = time.monotonic()
+        self._no_data_restarts = 0
         if not self._listening:
             return
         if not self._worker.submit_audio(data):
@@ -584,14 +676,18 @@ class AudioRuntime:
         ):
             return
         audio = self.vad.speech_audio
-        end = len(audio)
         threshold = config.STREAM_PARTIAL_MS * self.sample_rate * 2 // 1000
-        if end - self._stream_end_bytes < threshold:
+        remaining = audio[self._stream_end_bytes:]
+        if len(remaining) <= threshold:
             return
-        overlap = config.STREAM_OVERLAP_MS * self.sample_rate * 2 // 1000
-        start = max(0, self._stream_end_bytes - overlap)
-        chunk = audio[start:end]
-        self._stream_end_bytes = end
+        # Use the same energy-valley splitter as the offline ASR. Cutting at
+        # speech valleys rather than arbitrary timestamps avoids boundary
+        # word loss/duplication in the incremental path.
+        pieces = split_long_pcm(remaining, max_ms=config.STREAM_PARTIAL_MS)
+        if len(pieces) < 2:
+            return
+        chunk = pieces[0]
+        self._stream_end_bytes += len(chunk)
         self._submit_stream_job(self._stream_id, chunk, False, 0)
 
     def _submit_stream_job(
@@ -648,7 +744,11 @@ class AudioRuntime:
             if is_final:
                 self._stream_cancelled.discard(uid)
         else:
-            merged = merge_stream_text(self._stream_texts.get(uid, ""), text)
+            merged = merge_stream_text(
+                self._stream_texts.get(uid, ""),
+                text,
+                dedupe=config.STREAM_OVERLAP_MS > 0,
+            )
             if merged:
                 self._stream_texts[uid] = merged
             if is_final:
@@ -669,13 +769,48 @@ class AudioRuntime:
         if not self._stream_active:
             return
         uid = self._stream_id
-        overlap = config.STREAM_OVERLAP_MS * self.sample_rate * 2 // 1000
-        end = min(self._stream_end_bytes, len(pcm))
-        start = max(0, end - overlap)
-        chunk = pcm[start:]
+        # Keep the processed-audio offset untouched while deciding the final
+        # chunk. Resetting it before this point makes the final chunk contain
+        # the whole utterance again, duplicating all incremental text.
+        final_start = self._stream_end_bytes
         self._stream_active = False
         self._stream_end_bytes = 0
+        if config.STREAM_FINAL_FULL:
+            # The partial slices are still assembled while speech is active,
+            # but they are not used as the final command: offline ASR is not
+            # context-continuous across arbitrary slice boundaries and can
+            # repeat words there. Re-recognize the complete utterance as a
+            # short final check, then hand that text to the brain.
+            try:
+                self._stream_asr_executor.submit(self._stream_asr_cancel, uid)
+                self._stream_asr_executor.submit(
+                    self._stream_full_final, uid, pcm, duration_ms
+                )
+            except RuntimeError:
+                pass
+            return
+        start = min(final_start, len(pcm))
+        chunk = pcm[start:]
         self._submit_stream_job(uid, chunk, True, duration_ms)
+
+    def _stream_full_final(
+        self, uid: int, pcm: bytes, duration_ms: int
+    ) -> None:
+        text = ""
+        try:
+            text = recognize_pcm(self.asr, pcm)
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"最终整段校验 ASR 异常：{exc}")
+        if uid != self._stream_id:
+            return
+        if text.strip():
+            self.events.emit(
+                "stream_final",
+                f"流式识别完成（最终校验）：{text}",
+                text=text,
+                duration_ms=duration_ms,
+            )
+            self.engine.submit_text(text)
 
     def _cancel_stream_current(self) -> None:
         if not self._stream_active:
@@ -733,7 +868,7 @@ class AudioRuntime:
         if self._stream_active:
             self.events.emit(
                 "log",
-                f"检测到语音段 {duration_ms}ms，流式识别完成，立即交给大脑",
+                f"检测到语音段 {duration_ms}ms，流式增量结束，做最终整段校验",
             )
             self._finish_stream_current(pcm, duration_ms)
             return
@@ -879,6 +1014,108 @@ class AudioRuntime:
         with self._dialogue_lock:
             return list(self._dialogue)[-max(1, int(limit)):], self._dialogue_version
 
+    def _record_dsh_dialogue(self, role: str, text: str) -> None:
+        cleaned = sanitize_for_tts(text or "")
+        if not cleaned:
+            return
+        if len(cleaned) > 600:
+            cleaned = cleaned[:600].rstrip() + "…"
+        with self._dialogue_lock:
+            self._dsh_dialogue.append((role, cleaned))
+            self._dialogue_version += 1
+
+    def dsh_dialogue_snapshot(
+        self, limit: int = config.DSH_CONTEXT_MESSAGES
+    ) -> tuple[list[tuple[str, str]], int]:
+        with self._dialogue_lock:
+            return list(self._dsh_dialogue)[-max(1, int(limit)):], self._dialogue_version
+
+    def _on_dsh_client_event(self, kind: str, detail: object) -> None:
+        if kind != "session-registered" or not isinstance(detail, dict):
+            return
+        session_id = str(detail.get("sessionId") or "").strip()
+        if session_id:
+            self._start_dsh_context_seed(session_id)
+
+    def _dsh_session_is_xuanji(self) -> bool:
+        bridge = getattr(self, "_dsh_bridge", None)
+        session_id = (
+            self._dsh_context_session_id
+            or (bridge.session_id if bridge is not None else "")
+            or os.environ.get("DSH_SESSION_ID", "")
+        ).strip()
+        if not session_id:
+            return False
+        if session_id == self._dsh_persona_session_id:
+            return self._dsh_persona_is_xuanji
+        try:
+            system_text = load_session_system_text(session_id)
+        except Exception:  # noqa: BLE001
+            system_text = ""
+        is_xuanji = "玄机先生" in system_text
+        self._dsh_persona_session_id = session_id
+        self._dsh_persona_is_xuanji = is_xuanji
+        return is_xuanji
+
+    def _start_dsh_context_seed(self, session_id: str | None = None) -> None:
+        with self._dsh_context_lock:
+            bridge = getattr(self, "_dsh_bridge", None)
+            value = (
+                str(session_id or "").strip()
+                or (bridge.session_id if bridge is not None else "")
+                or os.environ.get("DSH_SESSION_ID", "")
+            ).strip()
+            if value == self._dsh_context_session_id and (
+                self._dsh_context_seeded or self._dsh_context_seed_started
+            ):
+                return
+            if value != self._dsh_context_session_id:
+                with self._dialogue_lock:
+                    self._dsh_dialogue.clear()
+                    self._dialogue_version += 1
+            self._dsh_context_session_id = value
+            self._dsh_context_seed_started = True
+            self._dsh_context_revision += 1
+            revision = self._dsh_context_revision
+            self._dsh_context_ready.clear()
+        threading.Thread(
+            target=self._seed_dsh_context,
+            args=(value, revision),
+            name="voice-ring-dsh-context",
+            daemon=True,
+        ).start()
+
+    def _seed_dsh_context(self, session_id: str, revision: int) -> None:
+        items: list[tuple[str, str]] = []
+        try:
+            items = load_recent_dsh_messages(
+                session_id or None, limit=config.DSH_CONTEXT_MESSAGES
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"载入主脑历史上下文失败：{exc}")
+        with self._dsh_context_lock:
+            if revision != self._dsh_context_revision:
+                return
+            if items:
+                with self._dialogue_lock:
+                    combined: list[tuple[str, str]] = []
+                    for role, text in list(items) + list(self._dsh_dialogue):
+                        if combined and combined[-1] == (role, text):
+                            continue
+                        combined.append((role, text))
+                    self._dsh_dialogue = deque(
+                        combined[-config.DSH_CONTEXT_MESSAGES:],
+                        maxlen=config.DSH_CONTEXT_MESSAGES,
+                    )
+                    self._dialogue_version += 1
+            self._dsh_context_seeded = True
+            self._dsh_context_ready.set()
+        if items:
+            self.events.emit(
+                "log",
+                f"已自动载入主脑历史上下文 {len(items)} 条",
+            )
+
     def note_warmup_question(self, question: str, timeout_s: float = 120.0) -> None:
         """Record the assistant's live warm-up question and open an answer window."""
         value = (question or "").strip()
@@ -898,7 +1135,7 @@ class AudioRuntime:
         """Leave local open-mic Q&A (switch off or a DSH wake command)."""
         self._clear_warmup_qa()
 
-    def set_listening(self, enabled: bool) -> dict:
+    def set_listening(self, enabled: bool, *, preserve_dsh: bool = False) -> dict:
         """Start or stop microphone capture without stopping the bridge."""
         want = bool(enabled)
         if want:
@@ -918,7 +1155,7 @@ class AudioRuntime:
         if not self.running:
             return {"ok": True, "listening": False, "message": "监听已关闭"}
         try:
-            self.stop()
+            self.stop(preserve_dsh=preserve_dsh)
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -993,6 +1230,487 @@ class AudioRuntime:
                 self._awaiting_dsh_reply = False
                 return False
             return True
+
+    def set_prompt_overlay_enabled(self, enabled: bool) -> dict:
+        if not config.PROMPT_OVERLAY:
+            return {
+                "ok": False,
+                "error": "直播提词浮窗已被环境变量禁用",
+                "prompt_overlay_enabled": False,
+            }
+        value = bool(enabled)
+        self._prompt_overlay_enabled = value
+        try:
+            save_overlay_enabled(
+                config.default_data_dir() / SETTINGS_FILENAME,
+                value,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"保存提词浮窗开关失败：{exc}")
+        if not value:
+            was_active = self._prompt_lifecycle_active
+            self._prompt_lifecycle_active = False
+            self._prompt_request_id += 1
+            self._cancel_auto_next_prompt()
+            self._cancel_next_prompt()
+            self._stop_prompt_text()
+            overlay = getattr(self, "_prompt_overlay", None)
+            if overlay is not None:
+                try:
+                    overlay.hide()
+                except Exception:  # noqa: BLE001
+                    pass
+            if was_active or (
+                overlay is not None and getattr(overlay, "visible", False)
+            ):
+                self._resume_listening_after_prompt()
+        overlay = getattr(self, "_prompt_overlay", None)
+        return {
+            "ok": True,
+            "enabled": value,
+            "prompt_overlay_enabled": value,
+            "visible": bool(getattr(overlay, "visible", False)),
+            "prompt_overlay_visible": bool(getattr(overlay, "visible", False)),
+        }
+
+    def _show_prompt_overlay(self, task: str) -> None:
+        if not config.PROMPT_OVERLAY or not self._prompt_overlay_enabled:
+            return
+        try:
+            if self._prompt_overlay is None:
+                self._prompt_overlay = PromptOverlay(
+                    on_error=lambda message: self.events.emit("log", message),
+                    on_hide=self._on_prompt_overlay_closed,
+                    on_speak=self._speak_prompt_text,
+                    on_stop_speak=self._stop_prompt_text,
+                    on_rewrite=self._rewrite_prompt_from_input,
+                    on_prefetch=self._prefetch_next_prompt_from_input,
+                )
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"直播提词浮窗初始化失败：{exc}")
+            return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None or not local_cerebellum_ready():
+            self.events.emit("log", "本地小脑未就绪，暂不显示直播提词")
+            return
+        # No fallback text is shown. Close listening while the local
+        # cerebellum writes the long prompt, then show the finished script.
+        self._prompt_task = task
+        self._cancel_auto_next_prompt()
+        self._cancel_next_prompt()
+        self._prompt_request_id += 1
+        request_id = self._prompt_request_id
+        self._prompt_lifecycle_active = True
+        bridge = getattr(self, "_dsh_bridge", None)
+        if not self._dsh_context_ready.is_set():
+            self._start_dsh_context_seed(
+                bridge.session_id if bridge is not None else None
+            )
+            self._dsh_context_ready.wait(timeout=5.0)
+        context, _ = self.dsh_dialogue_snapshot(config.DSH_CONTEXT_MESSAGES)
+        # Keep the pending DSH request alive so the immediate pre-action
+        # acknowledgement is not skipped just because the prompt pauses mic.
+        self.set_listening(False, preserve_dsh=True)
+        try:
+            self._prompt_executor.submit(
+                self._refine_prompt_overlay, task, request_id, context
+            )
+        except RuntimeError:
+            self._prompt_lifecycle_active = False
+            self.events.emit("log", "直播提词生成任务提交失败")
+            if not self._closed:
+                self.set_listening(True)
+
+    def _resume_listening_after_prompt(self) -> None:
+        if self._closed:
+            return
+
+        def resume() -> None:
+            try:
+                if not self._listening:
+                    self.set_listening(True)
+            except Exception as exc:  # noqa: BLE001
+                self.events.emit("log", f"关闭提词后恢复监听失败：{exc}")
+
+        threading.Thread(
+            target=resume,
+            name="voice-ring-resume-listen",
+            daemon=True,
+        ).start()
+
+    def _on_prompt_overlay_closed(self) -> None:
+        self._prompt_lifecycle_active = False
+        self._prompt_request_id += 1
+        self._cancel_auto_next_prompt()
+        self._cancel_next_prompt()
+        self._stop_prompt_text()
+        self._resume_listening_after_prompt()
+
+    def _close_prompt_for_completed_task(self) -> None:
+        if not self._prompt_lifecycle_active:
+            return
+        self._prompt_lifecycle_active = False
+        self._prompt_request_id += 1
+        self._cancel_auto_next_prompt()
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is not None:
+            try:
+                overlay.hide()
+            except Exception:  # noqa: BLE001
+                pass
+        self._resume_listening_after_prompt()
+
+    def _refine_prompt_overlay(
+        self,
+        task: str,
+        request_id: int,
+        context: list[tuple[str, str]] | None = None,
+    ) -> None:
+        if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+            return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None:
+            return
+        skip_first = self._dsh_session_is_xuanji()
+        try:
+            if skip_first:
+                text = local.generate_prompt_script(
+                    task,
+                    context=context,
+                    manual=True,
+                )
+            else:
+                text = local.generate_prompt_script(task, context=context)
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"提词生成异常：{exc}")
+            text = ""
+        if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+            return
+        if not text:
+            self.events.emit(
+                "log",
+                f"直播提词生成失败，未显示浮窗：{getattr(local, 'last_error', '')}",
+            )
+            self._prompt_lifecycle_active = False
+            self._resume_listening_after_prompt()
+            return
+        self._log_prompt_history(
+            "initial-skip" if skip_first else "initial",
+            task,
+            text,
+            task,
+        )
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is not None:
+            overlay.show_text(task, text)
+            provider = getattr(local, "last_prompt_provider", "local")
+            label = "主脑 API" if provider == "brain" else "本地小脑"
+            self.events.emit("log", f"直播提词已由{label}生成")
+
+    def _cancel_auto_next_prompt(self) -> None:
+        with self._state_lock:
+            timer = self._auto_next_timer
+            self._auto_next_timer = None
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _schedule_auto_next_prompt(self) -> None:
+        overlay = getattr(self, "_prompt_overlay", None)
+        if (
+            overlay is None
+            or not getattr(overlay, "visible", False)
+            or not getattr(overlay, "speaking", False)
+        ):
+            return
+        with self._state_lock:
+            existing = self._auto_next_timer
+            if existing is not None and existing.is_alive():
+                return
+            timer = threading.Timer(1.8, self._run_auto_next_prompt)
+            timer.daemon = True
+            timer.name = "voice-ring-auto-next"
+            self._auto_next_timer = timer
+        timer.start()
+
+    def _run_auto_next_prompt(self) -> None:
+        with self._state_lock:
+            self._auto_next_timer = None
+        if not self._prompt_lifecycle_active:
+            return
+        overlay = getattr(self, "_prompt_overlay", None)
+        if (
+            overlay is None
+            or not getattr(overlay, "visible", False)
+            or not getattr(overlay, "speaking", False)
+        ):
+            return
+        if not self._tts_prompt_busy():
+            return
+        with self._state_lock:
+            if self._next_prompt_pending or self._next_prompt_ready:
+                return
+        input_text = str(getattr(overlay, "manual_input", "") or "").strip()
+        if not input_text:
+            input_text = "继续围绕当前 DSH 会话主题，直接和观众互动。"
+        self._queue_next_prompt_generation(input_text)
+
+    def _cancel_next_prompt(self) -> None:
+        with self._state_lock:
+            self._next_prompt_token += 1
+            self._next_prompt_input = ""
+            self._next_prompt_text = ""
+            self._next_prompt_task = ""
+            self._next_prompt_request_id = 0
+            self._next_prompt_ready = False
+            self._next_prompt_pending = False
+
+    def _tts_prompt_busy(self) -> bool:
+        announcer = getattr(self.conversation, "announcer", None)
+        tts = getattr(announcer, "tts", None) if announcer is not None else None
+        method = getattr(tts, "prompt_busy", None)
+        if callable(method):
+            try:
+                return bool(method())
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def _tts_priority_busy(self) -> bool:
+        announcer = getattr(self.conversation, "announcer", None)
+        tts = getattr(announcer, "tts", None) if announcer is not None else None
+        method = getattr(tts, "priority_busy", None)
+        if callable(method):
+            try:
+                return bool(method())
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def _prefetch_next_prompt_from_input(self, text: str) -> None:
+        """Pre-generate the next script while the current one is speaking."""
+        value = " ".join(str(text or "").split()).strip()
+        if not value:
+            self._cancel_next_prompt()
+            return
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is None or not getattr(overlay, "visible", False):
+            return
+        if not self._prompt_lifecycle_active:
+            return
+        if not self._tts_prompt_busy():
+            return
+        self._queue_next_prompt_generation(value)
+
+    def _queue_next_prompt_generation(self, input_text: str) -> None:
+        value = " ".join(str(input_text or "").split()).strip()
+        if not value:
+            self._cancel_next_prompt()
+            return
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is None or not getattr(overlay, "visible", False):
+            return
+        if not self._prompt_lifecycle_active:
+            return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None or not local_cerebellum_ready():
+            self.events.emit("log", "本地小脑未就绪，无法后台生成下一段")
+            return
+        request_id = self._prompt_request_id
+        task = self._prompt_task or getattr(overlay, "_current_task", "") or value
+        with self._state_lock:
+            if (
+                self._next_prompt_pending or self._next_prompt_ready
+            ) and self._next_prompt_input == value:
+                return
+            self._next_prompt_token += 1
+            token = self._next_prompt_token
+            self._next_prompt_input = value
+            self._next_prompt_task = task
+            self._next_prompt_request_id = request_id
+            self._next_prompt_text = ""
+            self._next_prompt_ready = False
+            self._next_prompt_pending = True
+        context, _ = self.dsh_dialogue_snapshot(config.DSH_CONTEXT_MESSAGES)
+        self.events.emit("log", "当前播报未结束，正在后台生成下一段提词")
+        try:
+            self._prompt_executor.submit(
+                self._prepare_next_prompt,
+                task,
+                value,
+                request_id,
+                context,
+                token,
+            )
+        except RuntimeError:
+            with self._state_lock:
+                if token == self._next_prompt_token:
+                    self._next_prompt_pending = False
+            self.events.emit("log", "下一段提词任务提交失败")
+
+    def _prepare_next_prompt(
+        self,
+        task: str,
+        input_text: str,
+        request_id: int,
+        context: list[tuple[str, str]] | None,
+        token: int,
+    ) -> None:
+        if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+            return
+        with self._state_lock:
+            if token != self._next_prompt_token:
+                return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None:
+            return
+        try:
+            text = local.generate_prompt_script(
+                input_text,
+                context=context,
+                manual=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"下一段提词生成异常：{exc}")
+            with self._state_lock:
+                if token == self._next_prompt_token:
+                    self._next_prompt_pending = False
+            return
+        if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+            return
+        if not text:
+            self.events.emit(
+                "log",
+                f"下一段提词生成失败：{getattr(local, 'last_error', '')}",
+            )
+            with self._state_lock:
+                if token == self._next_prompt_token:
+                    self._next_prompt_pending = False
+            return
+        with self._state_lock:
+            if token != self._next_prompt_token:
+                return
+            self._next_prompt_text = text
+            self._next_prompt_task = task
+            self._next_prompt_request_id = request_id
+            self._next_prompt_ready = True
+            self._next_prompt_pending = False
+        self._log_prompt_history("next", input_text, text, task)
+        self.events.emit("log", "下一段提词已在后台生成，当前播报结束后切换")
+        threading.Thread(
+            target=self._wait_and_apply_next_prompt,
+            args=(request_id, token),
+            name="voice-ring-next-prompt",
+            daemon=True,
+        ).start()
+
+    def _wait_and_apply_next_prompt(self, request_id: int, token: int) -> None:
+        while True:
+            if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+                return
+            with self._state_lock:
+                if token != self._next_prompt_token:
+                    return
+            if self._tts_prompt_busy():
+                time.sleep(0.12)
+                continue
+            other_busy = False
+            for _ in range(6):
+                if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+                    return
+                with self._state_lock:
+                    if token != self._next_prompt_token:
+                        return
+                if self._tts_prompt_busy() or self._tts_priority_busy():
+                    other_busy = True
+                    break
+                time.sleep(0.08)
+            if other_busy:
+                continue
+            break
+        with self._state_lock:
+            if token != self._next_prompt_token or not self._next_prompt_ready:
+                return
+            text = self._next_prompt_text
+            task = self._next_prompt_task
+            self._next_prompt_ready = False
+            self._next_prompt_text = ""
+            self._next_prompt_input = ""
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is None:
+            return
+        overlay.update(task, text)
+        self.events.emit("log", "当前播报结束，已切换到下一段提词")
+
+    def _rewrite_prompt_from_input(self, text: str) -> None:
+        """Regenerate the visible prompt using manually typed text."""
+        value = " ".join(str(text or "").split()).strip()
+        if not value:
+            return
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is None or not getattr(overlay, "visible", False):
+            return
+        if not self._prompt_lifecycle_active:
+            return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None or not local_cerebellum_ready():
+            self.events.emit("log", "本地小脑未就绪，无法按人工输入重新生成")
+            return
+        if self._tts_prompt_busy():
+            self._queue_next_prompt_generation(value)
+            return
+        self._cancel_next_prompt()
+        context, _ = self.dsh_dialogue_snapshot(config.DSH_CONTEXT_MESSAGES)
+        request_id = self._prompt_request_id
+        task = self._prompt_task or getattr(overlay, "_current_task", "") or value
+        self.events.emit("log", "正在根据人工输入重新生成直播提词")
+        try:
+            self._prompt_executor.submit(
+                self._rewrite_prompt_with_text,
+                task,
+                value,
+                request_id,
+                context,
+            )
+        except RuntimeError:
+            self.events.emit("log", "人工换稿任务提交失败")
+
+    def _rewrite_prompt_with_text(
+        self,
+        task: str,
+        input_text: str,
+        request_id: int,
+        context: list[tuple[str, str]] | None = None,
+    ) -> None:
+        if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+            return
+        local = getattr(self, "_local_cerebellum", None)
+        if local is None:
+            return
+        try:
+            text = local.generate_prompt_script(
+                input_text,
+                context=context,
+                manual=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"人工换稿生成异常：{exc}")
+            return
+        if request_id != self._prompt_request_id or not self._prompt_lifecycle_active:
+            return
+        if not text:
+            self.events.emit(
+                "log",
+                f"人工换稿生成失败：{getattr(local, 'last_error', '')}",
+            )
+            return
+        self._log_prompt_history("manual", input_text, text, task)
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is not None:
+            overlay.update(task, text)
+            self.events.emit("log", "直播提词已根据人工输入重新生成")
 
     def _on_eye_progress(self, text: str) -> None:
         if self.awaiting_dsh_reply() and not self.takeover_active():
@@ -1100,6 +1818,14 @@ class AudioRuntime:
 
     def clear_context(self) -> None:
         self.conversation.clear_context()
+        with self._dsh_context_lock:
+            self._dsh_context_seeded = True
+            self._dsh_context_seed_started = True
+            self._dsh_context_revision += 1
+            self._dsh_context_ready.set()
+        with self._dialogue_lock:
+            self._dsh_dialogue.clear()
+            self._dialogue_version += 1
 
     def update_model_settings(self, settings) -> None:
         self.conversation.update_settings(settings)
@@ -1138,12 +1864,17 @@ class AudioRuntime:
         announcer = getattr(self.conversation, "announcer", None)
         if getattr(announcer, "enabled", True) is False:
             return
+        if not self.awaiting_dsh_reply():
+            return
         tts = getattr(announcer, "tts", None)
         wait_for_start = getattr(tts, "speak_and_wait_started", None)
         speak_and_wait = getattr(tts, "speak_and_wait", None)
         if not callable(wait_for_start) and not callable(speak_and_wait):
             return
         text = self._dsh_ack_text(content)
+        if not self.awaiting_dsh_reply():
+            self.events.emit("log", "DSH 回复已到，跳过预播报")
+            return
         self._last_dsh_ack = text
         self.events.emit(
             "dsh_ack",
@@ -1276,6 +2007,13 @@ class AudioRuntime:
         return index
 
     def _route_user_text(self, content: str) -> None:
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is not None and overlay.visible:
+            self.events.emit(
+                "log",
+                "提词显示中，语音指令已暂停；关闭浮窗后自动恢复监听",
+            )
+            return
         if self.takeover_active() and is_takeover_exit(content):
             self._stop_takeover(announce=True)
             return
@@ -1291,6 +2029,7 @@ class AudioRuntime:
             record("user", content)
         bridge = self._dsh_bridge
         if bridge is not None and bridge.active:
+            self._record_dsh_dialogue("user", content)
             # The semantic acknowledgement is generated and DSH receives the
             # command as soon as that acknowledgement starts playing. We no
             # longer wait for its whole playback, so latency stays low while
@@ -1318,9 +2057,6 @@ class AudioRuntime:
         try:
             if not bridge.active:
                 return
-            self._speak_dsh_ack(content)
-            if not bridge.active:
-                return
             index = bridge.publish(content)
             self.events.emit(
                 "dsh_forward",
@@ -1328,8 +2064,128 @@ class AudioRuntime:
                 content=content,
                 index=index,
             )
+            self._show_prompt_overlay(content)
+            # Hand the text to the brain first. The pre-action acknowledgement
+            # is now generated/speech-queued afterwards and is skipped if the
+            # final reply has already arrived. This keeps ASR-to-brain handoff
+            # independent of slow local-model or edge-TTS acknowledgement.
+            self._speak_dsh_ack(content)
         except Exception as exc:  # noqa: BLE001
             self.events.emit("log", f"发送 DSH 指令失败：{exc}")
+
+    def _log_prompt_history(
+        self,
+        kind: str,
+        input_text: str,
+        output_text: str,
+        task: str = "",
+    ) -> None:
+        try:
+            path = config.default_data_dir() / "prompt_history.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = {
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "kind": kind,
+                "task": str(task or ""),
+                "input": str(input_text or ""),
+                "output": str(output_text or ""),
+            }
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            self.events.emit("log", f"提词历史日志写入失败：{exc}")
+
+    def _on_prompt_tts_progress(self, segment_text: str, fraction: float) -> None:
+        with self._state_lock:
+            if not self._prompt_tts_active:
+                return
+            segments = self._prompt_tts_segments
+            if not segments:
+                return
+            index = max(0, min(len(segments) - 1, self._prompt_tts_index))
+            text = str(segment_text or "")
+            value = max(0.0, min(1.0, float(fraction)))
+            if text != self._prompt_tts_current_text:
+                for position in range(index, len(segments)):
+                    if segments[position] == text:
+                        index = position
+                        break
+                self._prompt_tts_current_text = text
+                self._prompt_tts_index = index
+                self._prompt_tts_last_fraction = 1.0
+            elif value + 0.05 < self._prompt_tts_last_fraction:
+                if index + 1 < len(segments) and segments[index + 1] == text:
+                    index += 1
+                    self._prompt_tts_index = index
+            self._prompt_tts_last_fraction = value
+            counts = self._prompt_tts_counts
+            total = sum(counts)
+            if total <= 0 or not counts:
+                return
+            index = max(0, min(len(counts) - 1, index))
+            progress = (
+                sum(counts[:index]) + counts[index] * value
+            ) / total
+        overlay = getattr(self, "_prompt_overlay", None)
+        if overlay is not None:
+            overlay.set_speech_progress(progress)
+
+    def _speak_prompt_text(self, text: str) -> None:
+        value = str(text or "").strip()
+        if not value:
+            return
+        announcer = getattr(self.conversation, "announcer", None)
+        if announcer is None or getattr(announcer, "enabled", True) is False:
+            return
+        tts = getattr(announcer, "tts", None)
+        speaker = getattr(tts, "speak_prompt", None)
+        if not callable(speaker):
+            speaker = getattr(tts, "speak", None)
+        if not callable(speaker):
+            return
+        segments = split_tts_segments(value)
+        counts = [len("".join(segment.split())) for segment in segments]
+        with self._state_lock:
+            self._prompt_tts_segments = segments
+            self._prompt_tts_counts = counts
+            self._prompt_tts_index = 0
+            self._prompt_tts_last_fraction = 1.0
+            self._prompt_tts_current_text = ""
+            self._prompt_tts_active = bool(segments)
+        setter = getattr(tts, "set_prompt_progress_callback", None)
+        if callable(setter):
+            try:
+                setter(self._on_prompt_tts_progress)
+            except Exception as exc:  # noqa: BLE001
+                self.events.emit("log", f"提词朗读进度回调失败：{exc}")
+
+        def run() -> None:
+            try:
+                speaker(value)
+            except Exception as exc:  # noqa: BLE001
+                self.events.emit("log", f"插件朗读提词失败：{exc}")
+
+        threading.Thread(
+            target=run,
+            name="voice-ring-prompt-tts",
+            daemon=True,
+        ).start()
+        self._schedule_auto_next_prompt()
+
+    def _stop_prompt_text(self) -> None:
+        self._cancel_auto_next_prompt()
+        with self._state_lock:
+            self._prompt_tts_active = False
+        announcer = getattr(self.conversation, "announcer", None)
+        tts = getattr(announcer, "tts", None) if announcer is not None else None
+        stop = getattr(tts, "stop_prompt", None)
+        if not callable(stop):
+            stop = getattr(tts, "stop_all", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception as exc:  # noqa: BLE001
+                self.events.emit("log", f"停止提词朗读失败：{exc}")
 
     def speak_welcome(self, text: str) -> bool:
         """Highest-priority soft-interrupt welcome queued by the live monitor."""
@@ -1363,6 +2219,9 @@ class AudioRuntime:
                 self._progress_pending = ""
                 self._progress_last_spoken_at = time.monotonic()
         self._last_dsh_reply = text
+        record_dsh = getattr(self, "_record_dsh_dialogue", None)
+        if callable(record_dsh):
+            record_dsh("assistant", text)
         record = getattr(self, "_record_dialogue", None)
         if callable(record):
             record("assistant", text)
@@ -1418,6 +2277,11 @@ class AudioRuntime:
                 "ready": local_cerebellum_ready(),
                 "error": local_cerebellum_warm_error(),
                 "model": getattr(getattr(self, "_local_cerebellum", None), "model", ""),
+                "prompt_provider": (
+                    self._local_cerebellum.prompt_provider()
+                    if getattr(self, "_local_cerebellum", None) is not None
+                    else "unknown"
+                ),
             },
             "warmup": (
                 self.warmup_service.status()
@@ -1432,6 +2296,10 @@ class AudioRuntime:
             "progress_pending": self._progress_pending,
             "last_progress_spoken": self._progress_last_text,
             "eye_progress_enabled": eye_progress_enabled(),
+            "prompt_overlay_enabled": bool(self._prompt_overlay_enabled),
+            "prompt_overlay_visible": bool(
+                getattr(getattr(self, "_prompt_overlay", None), "visible", False)
+            ),
             "takeover_active": self.takeover_active(),
             "last_recognition": getattr(self.engine, "last_recognition", None),
             "input_device": getattr(self.source, "device_label", ""),
@@ -1473,12 +2341,15 @@ class AudioRuntime:
             status_provider=self._dsh_status,
             on_warmup=self.set_warmup_enabled,
             on_listen=self.set_listening,
+            on_prompt_overlay=self.set_prompt_overlay_enabled,
+            on_client_event=self._on_dsh_client_event,
         )
         ok, message = bridge.start()
         if not ok:
             self.events.emit("log", message)
             return False, message
         self._dsh_bridge = bridge
+        self._start_dsh_context_seed(bridge.session_id)
         self._ensure_progress_thread()
         self._ensure_eye_monitor()
         self.events.emit(

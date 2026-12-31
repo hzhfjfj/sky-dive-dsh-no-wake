@@ -51,9 +51,15 @@ _MEANINGLESS = (
 
 
 def eye_progress_enabled() -> bool:
+    """The automatic eye-progress feature is disabled by default.
+
+    The code remains available for a later replacement feature, but it no
+    longer watches the screen or speaks progress unless explicitly re-enabled
+    through the old environment switch.
+    """
     raw = os.environ.get("VOICE_RING_EYE_PROGRESS")
     if raw is None:
-        return True
+        return False
     return raw.strip().lower() not in {"", "0", "false", "no", "off"}
 
 

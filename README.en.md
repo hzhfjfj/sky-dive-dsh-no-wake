@@ -18,7 +18,7 @@ tools.
 ▶ **[Watch the 30-second demo with audio](docs/demo.mp4)** ·
 [what is real in the demo](docs/DEMO.md)
 
-> **No-wake edition (open-mic).** This is the no-wake edition of sky-dive-dsh: speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This edition waits for 2.5 seconds of silence before ending a speech segment. The wake-word edition is [sky-dive-dsh](https://github.com/hzhfjfj/sky-dive-dsh).
+> **No-wake edition (open-mic).** This is the no-wake edition of sky-dive-dsh: speech segments are sent to DSH directly; saying “小D” is not required. Set `VOICE_RING_WAKE_WORD_REQUIRED=1` to restore the wake-word gate. Open-mic mode increases false-trigger and TTS self-hearing risk; test in a quiet environment first. This edition waits for 1 second of silence before ending a speech segment. The wake-word edition is [sky-dive-dsh](https://github.com/hzhfjfj/sky-dive-dsh).
 
 ```text
 screen/window ── eyes (vision model) ─┐
@@ -75,14 +75,52 @@ the eyes send images; the cerebellum handles text.
   working, a new voice command cancels the current turn and sends a new prompt.
 - The final DSH reply is returned to sky-dive-dsh for TTS. A reply from a turn
   that existed before a new voice command is suppressed.
-- Automatic visual progress for long tasks: after a voice task is sent to DSH,
-  the backend watches the current task window; when the live companion or its
-  teleprompter is in front, it falls back to the DSH window. It asks the local
-  vision model which step is visible, and sends only changed progress through
-  `/progress`. It stops when the final reply arrives. It reports progress only
-  and does not read passwords, one-time codes, QR contents, or recovery codes.
-  Enabled by default; set `VOICE_RING_EYE_PROGRESS=0` to disable, and
-  `VOICE_RING_EYE_REGION=auto|right|left|full` to choose the watched area.
+- Automatic visual progress for long tasks is disabled by default. It no
+  longer watches the screen or speaks progress. The code remains available
+  for a future eye feature; only explicitly setting
+  `VOICE_RING_EYE_PROGRESS=1` re-enables the old path.
+- Live-stream teleprompter overlay: when a voice command is handed to DSH,
+  listening pauses while the configured main-brain model API (default
+  `deepseek-chat`; set `VOICE_RING_PROMPT_PROVIDER=local` to use the local
+  cerebellum) generates a 600–900-character live-stream script from the actual
+  task; each DSH session uses its own recent dialogue context as the theme
+  basis and switching sessions does not carry over the previous session's
+  context; AI automation is only a fallback theme; sessions whose DSH system
+  preset identifies 「玄机先生」 skip the AI-task first prompt and generate the
+  audience-interaction prompt directly; the latest 50 DSH dialogue
+  context messages loaded automatically from the current DSH session store
+  (voice commands and final replies). The host is always first person ("我");
+  the AI is always third person and is referred to only as "AI" (not
+  "小脑", "大脑", "大模型", or "它"), never the speaker; no fallback text is shown, and the
+  borderless non-topmost prompt appears only when generation completes (it is
+  briefly topmost for about 250 ms on first appearance so it comes to the
+  front, then returns to non-topmost). The
+  overlay height is doubled; it supports automatic scrolling, pause/resume,
+  a font-size entry box (14–96) plus A-/A+, scroll speed slow/fast (0–120), a draggable scrollbar,
+  previous/next paragraph buttons, left/right window-move buttons, a "插件读:关/开" switch that lets the
+  plugin read the prompt with a separate male Edge voice (the text scroll follows actual speech progress smoothly and stops when the last line reaches the top; the script is rendered by a native text widget with pixel scrolling to reduce scroll CPU; welcome phrases pause and resume teleprompter reading, and DSH final replies wait until it finishes; the switch state persists), an "人工换稿"
+  input at the bottom that persists its text; while a prompt is being read,
+  editing it prefetches the next script in the background and submitting queues
+  the next script for automatic switching after the current playback; while the
+  overlay is open and "插件读:开" is active, each playing segment automatically
+  prefetches the next one from the current input topic (or the AI-automation
+  default when empty), then switches and continues without edits or button
+  presses; closing the overlay or switching 插件读 off stops the loop; the first
+  voice generation describes the current DSH task and what AI is doing, while
+  the manual input is only a topic/content seed and manual/next generations
+  produce five direct audience-facing live lines with no AI intro, no method
+  checklist and no teaching narration; the channel vertical is fixed to AI and
+  automation, so generic inputs are brought back to automatic acquisition,
+  content, live/support, repetitive-work automation and workflows,
+  and a current-paragraph indicator; display
+  line breaks are inserted after each
+  punctuation mark so the host reads one clause per line, and two blank lines
+  are reserved at the top. Font size, scroll speed, and window position persist across plugin restarts.
+  It is visual only (not sent to TTS), can be dragged, and stays visible until
+  closed. Clicking × closes the prompt and turns listening back on. Completing the
+  brain task does not close the prompt automatically; it stays visible until
+  you click × or a new command replaces it. If generation fails, no overlay
+  is shown and listening resumes automatically.
 - Local-cerebellum takeover: say “我要离开了，小脑接管” (or “我离开一下，小脑接管”).
   The small local model invents a topic, speaks it, sends it to the DSH main
   brain for an answer, and continues with a new topic after the answer. Say
@@ -91,6 +129,10 @@ the eyes send images; the cerebellum handles text.
 - Listening switch: the “监听” switch in the status card stops only microphone
   capture; the backend, DSH connection, TTS and automatic eye progress remain
   available. Turn it back on to resume listening.
+- Prompt-overlay switch: the “提词浮窗” switch in the status card hides the live
+  prompt overlay immediately and prevents future automatic overlays. This
+  restores listening even when the overlay was hidden behind another window;
+  the setting is persisted across restarts.
 - On startup the plugin checks `/status` for listening, microphone input,
   cerebellum, and TTS health. During operation, if microphone input blocks stop
   progressing while the backend keeps reconnecting its input stream, the host
@@ -455,7 +497,7 @@ The eyes are an independent module and work without the voice backend:
   or `VOICE_RING_DATA`).
 - Model directory: `models/` (override with `--models-dir` or
   `VOICE_RING_MODELS`).
-- Logs and the background-noise library live in the data directory.
+- Logs and the background-noise library live in the data directory; prompt generations are recorded in `prompt_history.jsonl` with time, kind, task, input requirement and full output.
 - API keys use Windows DPAPI where supported, or environment variables; they
   are never written to the repository.
 - The eyes send screenshots to the configured vision model. The ears perform

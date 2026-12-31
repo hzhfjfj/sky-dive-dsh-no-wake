@@ -10,6 +10,7 @@ Endpoints (bound to 127.0.0.1 by default):
   POST /reply           {"text": "..."} -> speak a DSH final reply
   POST /progress        {"text": "..."} -> speak a short in-progress update
   POST /warmup          {"enabled": true|false} -> toggle warm-up
+  POST /prompt-overlay  {"enabled": true|false} -> toggle the prompt overlay
   OPTIONS *             CORS preflight for the DSH Web page
 """
 
@@ -60,6 +61,8 @@ class DshBridge:
         status_provider: Callable[[], dict] | None = None,
         on_warmup: Callable[[bool], dict] | None = None,
         on_listen: Callable[[bool], dict] | None = None,
+        on_prompt_overlay: Callable[[bool], dict] | None = None,
+        on_client_event: Callable[[str, object], None] | None = None,
     ) -> None:
         self.host = host
         self._requested_port = int(port)
@@ -69,6 +72,9 @@ class DshBridge:
         self._status_provider = status_provider
         self._on_warmup = on_warmup
         self._on_listen = on_listen
+        self._on_prompt_overlay = on_prompt_overlay
+        self._on_client_event = on_client_event
+        self._session_id = ""
         self._lock = threading.RLock()
         self._lines: list[dict] = []
         self._last = 0
@@ -250,6 +256,33 @@ class DshBridge:
                     result = bridge.set_listening(payload["enabled"])
                     self._json(200 if result.get("ok") else 503, result)
                     return
+                if parsed.path == "/prompt-overlay":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                    except ValueError:
+                        length = 0
+                    if length <= 0 or length > MAX_CLIENT_EVENT_BYTES:
+                        self._json(
+                            413, {"ok": False, "error": "body too large or missing"}
+                        )
+                        return
+                    try:
+                        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except Exception as exc:  # noqa: BLE001
+                        self._json(400, {"ok": False, "error": f"invalid JSON: {exc}"})
+                        return
+                    if (
+                        not isinstance(payload, dict)
+                        or not isinstance(payload.get("enabled"), bool)
+                    ):
+                        self._json(
+                            400,
+                            {"ok": False, "error": "enabled must be true or false"},
+                        )
+                        return
+                    result = bridge.set_prompt_overlay_enabled(payload["enabled"])
+                    self._json(200 if result.get("ok") else 503, result)
+                    return
                 if parsed.path == "/progress":
                     try:
                         length = int(self.headers.get("Content-Length", "0"))
@@ -400,6 +433,21 @@ class DshBridge:
             return result
         return {"ok": True, "listening": bool(enabled)}
 
+    def set_prompt_overlay_enabled(self, enabled: bool) -> dict:
+        if self._on_prompt_overlay is None:
+            return {"ok": False, "error": "提词浮窗控制未接入"}
+        try:
+            result = self._on_prompt_overlay(bool(enabled))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        if isinstance(result, dict):
+            return result
+        return {
+            "ok": True,
+            "enabled": bool(enabled),
+            "prompt_overlay_enabled": bool(enabled),
+        }
+
     def note_reply(self, text: str = "") -> None:
         with self._lock:
             self._reply_posts += 1
@@ -419,6 +467,9 @@ class DshBridge:
         detail = event.get("detail")
         if not isinstance(detail, (dict, list, str, int, float, bool, type(None))):
             detail = str(detail)
+        session_id = ""
+        if kind == "session-registered" and isinstance(detail, dict):
+            session_id = str(detail.get("sessionId") or "").strip()
         with self._lock:
             self._client_events += 1
             self._last_client_event = {
@@ -426,6 +477,19 @@ class DshBridge:
                 "detail": detail,
                 "ts": int(time.time() * 1000),
             }
+            if session_id:
+                self._session_id = session_id
+        callback = self._on_client_event
+        if callback is not None:
+            try:
+                callback(kind, detail)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @property
+    def session_id(self) -> str:
+        with self._lock:
+            return self._session_id
 
     def status(self) -> dict:
         base: dict = {

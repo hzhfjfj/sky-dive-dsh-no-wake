@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             live_welcome = LiveCompanionMonitor(
                 reader_factory,
                 on_welcome=on_live_viewer,
-                poll_seconds=1.0,
+                poll_seconds=2.0,
                 cooldown_seconds=30.0,
                 # Presence of this local file enables test-only same-name reuse.
                 repeat_flag_path=paths.data_dir / "test_repeat_names.flag",

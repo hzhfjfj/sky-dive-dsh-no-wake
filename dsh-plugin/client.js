@@ -38,6 +38,8 @@ window.__ModuleLoader__.load({
       bridgeOnline: false,
       bridgeError: '',
       listening: false,
+      promptOverlayEnabled: true,
+      promptOverlayVisible: false,
       bridgeVersion: '',
       queued: 0,
       pendingPolls: 0,
@@ -294,6 +296,8 @@ window.__ModuleLoader__.load({
           bridgeOnline: true,
           bridgeError: '',
           listening: data.listening === true,
+          promptOverlayEnabled: data.prompt_overlay_enabled !== false,
+          promptOverlayVisible: data.prompt_overlay_visible === true,
           bridgeVersion: String(data.version || ''),
           queued: Number(data.queued || 0),
           pendingPolls: Number(data.pending_polls || 0),
@@ -433,6 +437,24 @@ window.__ModuleLoader__.load({
 
     async function setListeningEnabled(enabled) {
       const response = await fetch(`${ENDPOINT}/listen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      })
+      let payload = {}
+      try {
+        payload = await response.json()
+      } catch {
+        payload = {}
+      }
+      if (!response.ok || payload?.ok === false) {
+        throw new Error(payload?.error || `HTTP ${response.status}`)
+      }
+      return payload
+    }
+
+    async function setPromptOverlayEnabled(enabled) {
+      const response = await fetch(`${ENDPOINT}/prompt-overlay`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: Boolean(enabled) }),
@@ -786,6 +808,8 @@ window.__ModuleLoader__.load({
       const [warmupError, setWarmupError] = React.useState('')
       const [listeningPending, setListeningPending] = React.useState(false)
       const [listeningError, setListeningError] = React.useState('')
+      const [promptOverlayPending, setPromptOverlayPending] = React.useState(false)
+      const [promptOverlayError, setPromptOverlayError] = React.useState('')
       const rootRef = React.useRef(null)
       const dragRef = React.useRef(null)
 
@@ -944,6 +968,8 @@ window.__ModuleLoader__.load({
       }`
       const ttsDetailLabel = !s.statusChecked ? '检查中' : ttsDetail
       const listeningOn = Boolean(s.bridgeOnline && s.listening)
+      const promptOverlayOn = s.promptOverlayEnabled !== false
+      const promptOverlayVisible = s.promptOverlayVisible === true
       const warmup = s.warmup
       const warmupOn = Boolean(warmup && warmup.enabled !== false)
       const warmupLabel = !warmup
@@ -1042,6 +1068,28 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const togglePromptOverlay = async (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!s.bridgeOnline || promptOverlayPending) return
+        setPromptOverlayPending(true)
+        setPromptOverlayError('')
+        try {
+          const result = await setPromptOverlayEnabled(!promptOverlayOn)
+          updateStatus({
+            promptOverlayEnabled:
+              result?.prompt_overlay_enabled ?? result?.enabled ?? !promptOverlayOn,
+            promptOverlayVisible:
+              result?.prompt_overlay_visible ?? result?.visible ?? false,
+            bridgeError: '',
+          })
+        } catch (error) {
+          setPromptOverlayError(String(error?.message || error))
+        } finally {
+          setPromptOverlayPending(false)
+        }
+      }
+
       const toggleWarmup = async (event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -1095,6 +1143,9 @@ window.__ModuleLoader__.load({
           h('strong', { style: STATUS_STYLES.brand }, 'sky-dive-dsh'),
           h('span', { style: STATUS_STYLES.badge }, bridgeLabel),
           h('span', { style: STATUS_STYLES.badge }, sessionLabel),
+          promptOverlayVisible
+            ? h('span', { style: STATUS_STYLES.badge }, '提词中')
+            : null,
           inputStalled
             ? h('span', { style: STATUS_STYLES.badge }, '麦克风无数据')
             : null,
@@ -1195,6 +1246,73 @@ window.__ModuleLoader__.load({
                 'span',
                 { style: { color: STATUS_COLORS.bad } },
                 shortText(listeningError, 60),
+              )
+            : null,
+        ),
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderTop: `1px solid ${STATUS_COLORS.border}`,
+              color: STATUS_COLORS.text,
+              fontSize: 12,
+            },
+          },
+          h('span', { style: { fontWeight: 600 } }, '提词浮窗'),
+          h(
+            'button',
+            {
+              type: 'button',
+              role: 'switch',
+              'aria-checked': promptOverlayOn,
+              'aria-label': '提词浮窗开关',
+              title: promptOverlayOn
+                ? '提词浮窗已开启，点击关闭并恢复语音'
+                : '提词浮窗已关闭，点击开启',
+              disabled: promptOverlayPending || !s.bridgeOnline,
+              onClick: togglePromptOverlay,
+              style: {
+                position: 'relative',
+                boxSizing: 'border-box',
+                width: 38,
+                height: 20,
+                borderRadius: 999,
+                border: `1px solid ${STATUS_COLORS.border}`,
+                background: promptOverlayOn
+                  ? STATUS_COLORS.ok
+                  : 'rgba(127, 127, 127, 0.25)',
+                padding: 0,
+                cursor: promptOverlayPending ? 'wait' : 'pointer',
+                opacity: promptOverlayPending || !s.bridgeOnline ? 0.6 : 1,
+                transition: 'background 120ms ease',
+              },
+            },
+            h('span', {
+              'aria-hidden': true,
+              style: {
+                position: 'absolute',
+                boxSizing: 'border-box',
+                top: 2,
+                left: promptOverlayOn ? 20 : 2,
+                width: 14,
+                height: 14,
+                borderRadius: '50%',
+                background: '#fff',
+                transition: 'left 120ms ease',
+              },
+            }),
+          ),
+          h('span', { style: { fontWeight: 600 } }, promptOverlayOn ? '开' : '关'),
+          promptOverlayPending ? h('span', null, '切换中…') : null,
+          promptOverlayError
+            ? h(
+                'span',
+                { style: { color: STATUS_COLORS.bad } },
+                shortText(promptOverlayError, 60),
               )
             : null,
         ),

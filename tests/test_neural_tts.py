@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -8,6 +9,7 @@ import numpy as np
 from voice_ring.feedback.local_tts import local_speakable
 from voice_ring.feedback.tts import (
     DEFAULT_EDGE_VOICE,
+    PROMPT_EDGE_VOICE,
     EdgeNeuralTts,
     PlaybackGate,
     TtsRouter,
@@ -529,6 +531,118 @@ def test_router_speak_after_current_appends_without_interrupting():
     router.speak_after_current("测试回复")
     assert edge.appended == ["测试回复"]
     assert warmup.interrupted == 1
+
+
+def test_edge_default_playback_reports_progress(monkeypatch):
+    class FakeStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def write(self, data):
+            return None
+
+    class FakeSoundDevice:
+        def query_devices(self, kind=None):
+            return {"default_samplerate": 24000}
+
+        def OutputStream(self, **kwargs):
+            return FakeStream()
+
+    monkeypatch.setitem(sys.modules, "sounddevice", FakeSoundDevice())
+    progress: list[tuple[str, float]] = []
+    tts = EdgeNeuralTts(
+        TtsSettings(),
+        on_progress=lambda text, fraction: progress.append((text, fraction)),
+    )
+    tts._drain_after_play = False
+    tts._progress_text = "进度测试"
+    try:
+        tts._default_play_audio(
+            np.ones(4800, dtype=np.float32), 24000, lambda: False
+        )
+    finally:
+        tts._progress_text = ""
+        tts.close()
+    assert progress[0] == ("进度测试", 0.0)
+    assert progress[-1] == ("进度测试", 1.0)
+
+
+def test_welcome_does_not_interrupt_prompt():
+    class Prompt:
+        interrupted = 0
+
+        def interrupt(self):
+            self.interrupted += 1
+
+    class Sapi:
+        def purge(self):
+            return None
+
+    class Queue:
+        value = None
+
+        def put(self, value):
+            self.value = value
+
+    router = object.__new__(TtsRouter)
+    router._lock = threading.RLock()
+    router._enabled = True
+    router._provider = "edge"
+    router._welcome_pending = 0
+    router._welcome_queue = Queue()
+    router._sapi = Sapi()
+    router._prompt_edge = Prompt()
+    assert router.speak_welcome("欢迎新朋友")
+    assert router._prompt_edge.interrupted == 0
+
+
+def test_router_defers_final_until_prompt_finishes():
+    class Prompt:
+        work = True
+
+        def has_work(self):
+            return self.work
+
+    router = object.__new__(TtsRouter)
+    router._lock = threading.RLock()
+    router._prompt_edge = Prompt()
+    router._prompt_deferred_text = ""
+    router._prompt_deferred_thread = None
+    calls: list[str] = []
+    router._speak_after_current_now = calls.append
+    router.speak_after_current("主任务结束")
+    assert calls == []
+    router._prompt_edge.work = False
+    assert wait_until(lambda: calls == ["主任务结束"])
+
+
+def test_router_prompt_uses_separate_male_voice():
+    fetched: list[str] = []
+
+    def fetch(text, voice, rate, cancelled):
+        fetched.append(voice)
+        return np.array([0.5], dtype=np.float32), 24000
+
+    def play(audio, sample_rate, cancelled):
+        return None
+
+    router = TtsRouter(
+        TtsSettings(),
+        edge_fetch_audio=fetch,
+        edge_play_audio=play,
+        sapi_factory=FakeSapi,
+    )
+    try:
+        assert router._edge.settings.voice == DEFAULT_EDGE_VOICE
+        assert router._prompt_edge.settings.voice == PROMPT_EDGE_VOICE
+        router.speak_prompt("浮窗测试播报")
+        assert wait_until(lambda: PROMPT_EDGE_VOICE in fetched)
+        assert DEFAULT_EDGE_VOICE not in fetched
+    finally:
+        router.close()
 
 
 def test_router_speak_and_wait_started_returns_at_playback_start():

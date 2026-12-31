@@ -165,6 +165,37 @@ def test_bridge_warmup_toggle_endpoint():
         bridge.stop()
 
 
+def test_bridge_prompt_overlay_toggle_endpoint():
+    calls = []
+
+    def on_prompt_overlay(enabled):
+        calls.append(enabled)
+        return {
+            "ok": True,
+            "enabled": enabled,
+            "prompt_overlay_enabled": enabled,
+            "visible": False,
+        }
+
+    bridge = DshBridge(0, on_prompt_overlay=on_prompt_overlay)
+    ok, base = bridge.start()
+    assert ok
+    try:
+        result, _ = post_json(base + "/prompt-overlay", {"enabled": False})
+        assert result["ok"] is True
+        assert result["prompt_overlay_enabled"] is False
+        assert result["visible"] is False
+        assert calls == [False]
+        result, _ = post_json(base + "/prompt-overlay", {"enabled": True})
+        assert result["prompt_overlay_enabled"] is True
+        assert calls == [False, True]
+        with pytest.raises(HTTPError) as info:
+            post_json(base + "/prompt-overlay", {"enabled": "no"})
+        assert info.value.code == 400
+    finally:
+        bridge.stop()
+
+
 def test_second_bridge_on_same_port_reports_failure():
     first = DshBridge(0)
     ok, _ = first.start()
@@ -266,6 +297,8 @@ def test_runtime_dsh_mode_sends_input_to_bridge_not_local_model():
         status, _ = get_json(base + "/status")
         assert status["ok"] is True
         assert status["listening"] is False  # not listening yet
+        assert status["prompt_overlay_enabled"] is False
+        assert status["prompt_overlay_visible"] is False
         ok, _ = runtime.start()
         assert ok
         assert conversation.submitted == []
@@ -278,7 +311,9 @@ def test_runtime_dsh_mode_sends_input_to_bridge_not_local_model():
         lines = has_pending()
         assert lines and lines[0]["text"] == "你好"
         assert conversation.submitted == []  # local LLM is bypassed
-        assert conversation.acks == ["好的，我这就处理。"]
+        assert wait_until(
+            lambda: conversation.acks == ["好的，我这就处理。"], timeout=4
+        )
         assert conversation.pre_ack_inputs == [("你好", 4.0)]
 
         status, _ = get_json(base + "/status")

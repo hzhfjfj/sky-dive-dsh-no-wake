@@ -94,6 +94,7 @@ class OllamaVision:
         think: bool = False,
         max_tokens: int = 512,
         temperature: float = 0.1,
+        keep_alive: str | int | None = None,
     ) -> None:
         self.model = model
         self.host = (host or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").strip()
@@ -102,6 +103,7 @@ class OllamaVision:
         self.think = bool(think)
         self.max_tokens = int(max_tokens)
         self.temperature = float(temperature)
+        self.keep_alive = keep_alive
         self._client = _HttpClient(timeout_s)
 
     def _chat(self, messages: list[dict], *, max_tokens: int | None = None, temperature: float | None = None) -> VisionResult:
@@ -115,6 +117,8 @@ class OllamaVision:
                 "num_predict": self.max_tokens if max_tokens is None else int(max_tokens),
             },
         }
+        if self.keep_alive is not None:
+            payload["keep_alive"] = self.keep_alive
         started = time.perf_counter()
         data = self._client.post_json(self.host.rstrip("/") + "/api/chat", payload)
         elapsed = time.perf_counter() - started

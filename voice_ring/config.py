@@ -38,7 +38,7 @@ WAKE_WORD_REQUIRED = _env_flag("VOICE_RING_WAKE_WORD_REQUIRED", False)
 VAD_THRESHOLD_DBFS = -38.0
 VAD_FRAME_MS = 20
 VAD_ATTACK_MS = 120
-VAD_SILENCE_MS = 2_500
+VAD_SILENCE_MS = 1_000
 VAD_MIN_SPEECH_MS = 500
 VAD_MAX_UTTER_MS = 300_000
 VAD_PRE_ROLL_MS = 200
@@ -59,10 +59,16 @@ SPLIT_WINDOW_START = 0.60
 
 # Streaming incremental recognition (no-wake mode): recognize overlapping
 # slices while speech is still active, then submit the assembled text when
-# the 2.5s silence rule ends the utterance.
+# the 1s silence rule ends the utterance.
 STREAMING_ASR = _env_flag("VOICE_RING_STREAMING_ASR", True)
-STREAM_PARTIAL_MS = 2_000
-STREAM_OVERLAP_MS = 400
+PROMPT_OVERLAY = _env_flag("VOICE_RING_PROMPT_OVERLAY", True)
+STREAM_PARTIAL_MS = 8_000
+STREAM_OVERLAP_MS = 0
+STREAM_FINAL_FULL = _env_flag("VOICE_RING_STREAM_FINAL_FULL", False)
+
+# DSH main-brain context given to the local cerebellum for teleprompter copy.
+DSH_CONTEXT_MESSAGES = 50
+DSH_CONTEXT_MESSAGE_CHARS = 220
 
 # Background noise model
 NOISE_WINDOW_MS = 3_000

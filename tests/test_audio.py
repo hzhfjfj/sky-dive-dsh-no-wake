@@ -52,7 +52,7 @@ def test_vad_reference_parameters():
     assert cfg.frame_ms == 20
     assert cfg.threshold_db == -38.0
     assert cfg.attack_ms == 120
-    assert cfg.silence_ms == 2_500
+    assert cfg.silence_ms == 1_000
     assert cfg.min_speech_ms == 500
     assert cfg.max_utter_ms == 300_000
     assert cfg.pre_roll_ms == 200

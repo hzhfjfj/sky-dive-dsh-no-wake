@@ -35,6 +35,8 @@ class CerebellumLiveReader:
         self._temp = Path(tempfile.gettempdir()) / f"voice-ring-cerebellum-live-{os.getpid()}.png"
         self._closed = False
         self._last_error = ""
+        self._last_small = None
+        self._last_lines: list[OcrLine] | None = None
 
     def _fallback_reader(self) -> WindowsLiveReader | None:
         if self._fallback is None and not self._fallback_failed:
@@ -54,6 +56,7 @@ class CerebellumLiveReader:
             save_image,
         )
         from vision_eye.prompts import LIVE_ENTRIES_PROMPT, extract_json_object
+        from PIL import ImageChops, ImageStat
 
         captured = capture_window(_WINDOW_TITLE)
         image = prepare_image(
@@ -61,6 +64,13 @@ class CerebellumLiveReader:
             upscale=2.0,
             contrast=1.0,
         )
+        small = image.convert("L").resize((32, 32))
+        if self._last_small is not None and self._last_lines is not None:
+            diff = ImageChops.difference(small, self._last_small)
+            stats = ImageStat.Stat(diff)
+            mean_diff = sum(stats.mean) / max(1, len(stats.mean))
+            if mean_diff < 2.0:
+                return self._last_lines
         save_image(image, self._temp)
         result = self._client.analyze(self._temp, LIVE_ENTRIES_PROMPT)
         parsed = extract_json_object(result.text)
@@ -85,7 +95,9 @@ class CerebellumLiveReader:
             elif not text.endswith("来了") and name:
                 text = f"{name} 来了"
             lines.append(OcrLine(text=text, y=100 + index * 10))
-        return lines if len(lines) > 1 else None
+        self._last_small = small
+        self._last_lines = lines
+        return lines
 
     def read_lines(self) -> list[OcrLine]:
         if self._closed:
